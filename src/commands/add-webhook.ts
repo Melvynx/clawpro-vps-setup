@@ -2,16 +2,18 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { input, confirm, select } from '@inquirer/prompts';
 
-import { run, runSafe } from '../utils/exec.js';
+import { runSafe } from '../utils/exec.js';
 import {
   readOpenClawConfig, addHookMapping,
   readProxyRoutes, writeProxyRoutes,
 } from '../utils/config.js';
 import { restartService } from '../utils/system.js';
+import { detectHooksDomain } from '../utils/cloudflare.js';
+import type { AddWebhookOptions, WebhookTemplate, ProxyRouteConfig, HookMapping } from '../types.js';
 
 // ─── Webhook Templates ────────────────────────────────────────
 
-const WEBHOOK_TEMPLATES = {
+const WEBHOOK_TEMPLATES: Record<string, WebhookTemplate> = {
   codeline: {
     secretField: 'secret',
     messageTemplate:
@@ -58,7 +60,7 @@ const WEBHOOK_TEMPLATES = {
 
 // ─── Main Command ─────────────────────────────────────────────
 
-export async function addWebhook(options) {
+export async function addWebhook(options: AddWebhookOptions): Promise<void> {
   console.log('\n' + chalk.bold.cyan('🔗 Add Custom Webhook') + '\n');
 
   // Get name
@@ -71,15 +73,12 @@ export async function addWebhook(options) {
   name = name.toLowerCase().replace(/[^a-z0-9-]/g, '-');
 
   // Select template
-  let template;
-  const knownTemplate = WEBHOOK_TEMPLATES[name] || WEBHOOK_TEMPLATES.custom;
-
   const templateType =
     name === 'codeline' ? 'codeline' :
     name === 'stripe' ? 'stripe' :
     name === 'github' ? 'github' : 'custom';
 
-  template = WEBHOOK_TEMPLATES[templateType];
+  const template = WEBHOOK_TEMPLATES[templateType];
 
   // Secret configuration
   let secret = options.secret;
@@ -96,10 +95,9 @@ export async function addWebhook(options) {
       secret = await input({ message: 'Secret value:' });
 
       if (!secretField && !secretHeader) {
-        // Determine if field or header
         if (template.secretField !== undefined || template.secretHeader !== undefined) {
-          secretField = template.secretField;
-          secretHeader = template.secretHeader;
+          secretField = template.secretField ?? undefined;
+          secretHeader = template.secretHeader ?? undefined;
         } else {
           const secretType = await select({
             message: 'How is the secret sent?',
@@ -149,7 +147,7 @@ export async function addWebhook(options) {
   const proxySpinner = ora('Adding route to hooks-proxy...').start();
   try {
     const routes = await readProxyRoutes();
-    const routeConfig = {};
+    const routeConfig: ProxyRouteConfig = {};
     if (secret) routeConfig.secret = secret;
     if (secretField) routeConfig.secretField = secretField;
     if (secretHeader) routeConfig.secretHeader = secretHeader;
@@ -157,16 +155,16 @@ export async function addWebhook(options) {
     await writeProxyRoutes(routes);
     proxySpinner.succeed(`Route /${name} added to hooks-proxy`);
   } catch (err) {
-    proxySpinner.fail(chalk.red(`Failed to update hooks-proxy: ${err.message}`));
+    proxySpinner.fail(chalk.red(`Failed to update hooks-proxy: ${(err as Error).message}`));
     process.exit(1);
   }
 
   // ── Update openclaw.json hook mapping ─────────────────────
   const mappingSpinner = ora('Adding hook mapping to openclaw.json...').start();
   try {
-    const messageTemplate = template.messageTemplate.replace(/TARGET/g, notifTarget);
+    const messageTemplate = template.messageTemplate.replace(/TARGET/g, notifTarget ?? '');
 
-    const mapping = {
+    const mapping: HookMapping = {
       match: { path: name },
       ...(template.action ? { action: template.action } : {}),
       ...(template.wakeMode ? { wakeMode: template.wakeMode } : {}),
@@ -182,14 +180,14 @@ export async function addWebhook(options) {
     await addHookMapping(mapping);
     mappingSpinner.succeed('Hook mapping added');
   } catch (err) {
-    mappingSpinner.fail(chalk.red(`Failed to add hook mapping: ${err.message}`));
+    mappingSpinner.fail(chalk.red(`Failed to add hook mapping: ${(err as Error).message}`));
     process.exit(1);
   }
 
   // ── Restart services ──────────────────────────────────────
   const restartSpinner = ora('Restarting services...').start();
-  let restarted = [];
-  let failed = [];
+  const restarted: string[] = [];
+  const failed: string[] = [];
 
   for (const svc of ['openclaw-hooks-proxy', 'openclaw-gateway']) {
     try {
@@ -212,7 +210,7 @@ export async function addWebhook(options) {
   const portMatch = hooksProxy?.stdout?.match(/PORT=(\d+)/);
   if (portMatch) proxyPort = Number(portMatch[1]);
 
-  const hooksDomain = await import('../utils/cloudflare.js').then((m) => m.detectHooksDomain()).catch(() => null);
+  const hooksDomain = await detectHooksDomain().catch(() => null);
 
   console.log('\n' + chalk.bold.green(`✅ Webhook /${name} configured!`) + '\n');
   console.log(chalk.bold('Hook path:    ') + `/${name}`);

@@ -1,23 +1,22 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { confirm, input } from '@inquirer/prompts';
 import { readFile, writeFile } from 'fs/promises';
 
 import { run, runSafe } from '../utils/exec.js';
-import { isRoot, getServiceStatus } from '../utils/system.js';
+import { isRoot } from '../utils/system.js';
 
-async function isPackageInstalled(pkg) {
+async function isPackageInstalled(pkg: string): Promise<boolean> {
   const result = await runSafe('dpkg', ['-s', pkg]);
-  return result?.stdout?.includes('Status: install ok installed');
+  return result?.stdout?.includes('Status: install ok installed') ?? false;
 }
 
-async function aptInstall(...packages) {
+async function aptInstall(...packages: string[]): Promise<void> {
   await run('apt-get', ['install', '-y', ...packages], {
     env: { DEBIAN_FRONTEND: 'noninteractive' },
   });
 }
 
-export async function addSecurity() {
+export async function addSecurity(): Promise<void> {
   console.log('\n' + chalk.bold.cyan('🔒 Security Hardening') + '\n');
 
   if (!isRoot()) {
@@ -36,27 +35,23 @@ export async function addSecurity() {
       await aptInstall('ufw');
     }
 
-    // Check current status
     const ufwStatus = await runSafe('ufw', ['status']);
     const isActive = ufwStatus?.stdout?.includes('Status: active');
 
     if (!isActive) {
-      // Configure rules first (before enabling, to avoid lockout)
       await run('ufw', ['default', 'deny', 'incoming']);
       await run('ufw', ['default', 'allow', 'outgoing']);
       await run('ufw', ['allow', 'ssh']);
       await run('ufw', ['allow', '80/tcp']);
       await run('ufw', ['allow', '443/tcp']);
-      // Allow gRPC/gateway port (not external, but just in case)
       await run('ufw', ['--force', 'enable']);
       ufwSpinner.succeed('UFW enabled (SSH/80/443 allowed)');
     } else {
-      // Ensure SSH is allowed
       await runSafe('ufw', ['allow', 'ssh']);
       ufwSpinner.succeed('UFW already active (verified SSH rule)');
     }
   } catch (err) {
-    ufwSpinner.fail(chalk.red(`UFW setup failed: ${err.message}`));
+    ufwSpinner.fail(chalk.red(`UFW setup failed: ${(err as Error).message}`));
   }
 
   // ── Fail2ban ──────────────────────────────────────────────
@@ -70,7 +65,6 @@ export async function addSecurity() {
       await aptInstall('fail2ban');
     }
 
-    // Create local jail config
     const jailLocal = `[DEFAULT]
 bantime  = 1h
 findtime = 10m
@@ -89,7 +83,7 @@ bantime  = 24h
     await run('systemctl', ['restart', 'fail2ban']);
     f2bSpinner.succeed('fail2ban configured (SSH protection, 3 retries → 24h ban)');
   } catch (err) {
-    f2bSpinner.fail(chalk.red(`fail2ban setup failed: ${err.message}`));
+    f2bSpinner.fail(chalk.red(`fail2ban setup failed: ${(err as Error).message}`));
   }
 
   // ── SSH Hardening ─────────────────────────────────────────
@@ -99,7 +93,7 @@ bantime  = 24h
   try {
     const sshdConfig = await readFile('/etc/ssh/sshd_config', 'utf8');
 
-    const hardenings = [
+    const hardenings: [string, string][] = [
       ['PermitRootLogin', 'prohibit-password'],
       ['PasswordAuthentication', 'no'],
       ['PubkeyAuthentication', 'yes'],
@@ -111,8 +105,7 @@ bantime  = 24h
     ];
 
     let newConfig = sshdConfig;
-    const applied = [];
-    const skipped = [];
+    const applied: string[] = [];
 
     for (const [key, value] of hardenings) {
       const regex = new RegExp(`^#?\\s*${key}\\s+.*`, 'm');
@@ -123,8 +116,6 @@ bantime  = 24h
         if (current !== replacement) {
           newConfig = newConfig.replace(regex, replacement);
           applied.push(`${key}=${value}`);
-        } else {
-          skipped.push(key);
         }
       } else {
         newConfig += `\n${replacement}`;
@@ -134,10 +125,8 @@ bantime  = 24h
 
     await writeFile('/etc/ssh/sshd_config', newConfig, 'utf8');
 
-    // Validate config
     const validate = await runSafe('sshd', ['-t']);
     if (validate === null) {
-      // sshd -t failed, restore
       await writeFile('/etc/ssh/sshd_config', sshdConfig, 'utf8');
       sshSpinner.fail(chalk.red('SSH config validation failed - restored original'));
     } else {
@@ -149,7 +138,7 @@ bantime  = 24h
       );
     }
   } catch (err) {
-    sshSpinner.fail(chalk.red(`SSH hardening failed: ${err.message}`));
+    sshSpinner.fail(chalk.red(`SSH hardening failed: ${(err as Error).message}`));
   }
 
   // ── Unattended Upgrades ───────────────────────────────────
@@ -163,7 +152,6 @@ bantime  = 24h
       await aptInstall('unattended-upgrades', 'apt-listchanges');
     }
 
-    // Configure
     const uu50Config = `APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 APT::Periodic::AutocleanInterval "7";
@@ -174,7 +162,7 @@ APT::Periodic::AutocleanInterval "7";
     await run('systemctl', ['start', 'unattended-upgrades']);
     upgradeSpinner.succeed('Unattended upgrades configured');
   } catch (err) {
-    upgradeSpinner.fail(chalk.red(`Unattended upgrades failed: ${err.message}`));
+    upgradeSpinner.fail(chalk.red(`Unattended upgrades failed: ${(err as Error).message}`));
   }
 
   // ── Summary ───────────────────────────────────────────────

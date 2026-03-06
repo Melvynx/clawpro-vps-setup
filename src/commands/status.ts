@@ -1,13 +1,14 @@
 import chalk from 'chalk';
-import { run, runSafe } from '../utils/exec.js';
+import { runSafe } from '../utils/exec.js';
 import {
   getServiceStatus, detectGmailServices, parseGmailServiceInfo,
   detectHooksProxyInfo, readSystemdService,
 } from '../utils/system.js';
 import { readOpenClawConfig, readProxyRoutes } from '../utils/config.js';
 import { detectHooksDomain } from '../utils/cloudflare.js';
+import type { ServiceStatus } from '../types.js';
 
-function statusBadge(status) {
+function statusBadge(status: ServiceStatus): string {
   switch (status) {
     case 'active': return chalk.green('● running');
     case 'inactive': return chalk.gray('○ stopped');
@@ -17,11 +18,11 @@ function statusBadge(status) {
   }
 }
 
-function row(label, value, width = 22) {
+function row(label: string, value: string, width = 22): string {
   return `  ${chalk.bold(label.padEnd(width))} ${value}`;
 }
 
-export async function showStatus() {
+export async function showStatus(): Promise<void> {
   console.log('\n' + chalk.bold.cyan('OpenClaw Status Dashboard') + '\n');
 
   // ── Core Services ─────────────────────────────────────────
@@ -39,13 +40,11 @@ export async function showStatus() {
     console.log(row(svc.label, statusBadge(status)));
   }
 
-  // Hooks proxy details
   const proxyInfo = await detectHooksProxyInfo();
   if (proxyInfo) {
     console.log(row('  Port', chalk.dim(String(proxyInfo.port))));
   }
 
-  // Cloudflare domain
   const hooksDomain = await detectHooksDomain().catch(() => null);
   if (hooksDomain) {
     console.log(row('  Hooks URL', chalk.cyan(`https://${hooksDomain}`)));
@@ -77,7 +76,6 @@ export async function showStatus() {
   // ── Configured Webhooks ───────────────────────────────────
   const routes = await readProxyRoutes().catch(() => ({}));
   const webhookRoutes = Object.entries(routes).filter(([, cfg]) => !cfg.upstream);
-  const gmailRoutes = Object.entries(routes).filter(([, cfg]) => cfg.upstream);
 
   if (webhookRoutes.length > 0) {
     console.log(chalk.bold('Custom Webhooks'));
@@ -99,7 +97,7 @@ export async function showStatus() {
 
   // ── OpenClaw Hook Mappings ────────────────────────────────
   const ocConfig = await readOpenClawConfig().catch(() => null);
-  if (ocConfig?.hooks?.mappings?.length > 0) {
+  if (ocConfig?.hooks?.mappings && ocConfig.hooks.mappings.length > 0) {
     console.log(chalk.bold('Hook Mappings (openclaw.json)'));
     console.log('─'.repeat(50));
 
@@ -127,13 +125,11 @@ export async function showStatus() {
     if (gmailAccount) console.log(row('Gmail account', chalk.dim(gmailAccount)));
     if (defaultModel) console.log(row('Default model', chalk.dim(defaultModel)));
 
-    // Auth profiles
     const profiles = Object.keys(ocConfig?.auth?.profiles || {});
     if (profiles.length > 0) {
       console.log(row('Auth profiles', chalk.dim(profiles.join(', '))));
     }
 
-    // Telegram channels
     const tg = ocConfig?.channels?.telegram;
     if (tg?.enabled) {
       const groups = Object.keys(tg.groups || {});
@@ -152,7 +148,7 @@ export async function showStatus() {
         const m = l.match(/:(\d+)\s/);
         return m ? m[1] : null;
       })
-      .filter(Boolean);
+      .filter((p): p is string => p !== null);
 
     if (relevantPorts.length > 0) {
       console.log(chalk.bold('Active Ports'));

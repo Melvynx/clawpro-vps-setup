@@ -1,7 +1,10 @@
 import { readFile, writeFile, mkdir, access } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
+import { fileURLToPath } from 'url';
+import { dirname } from 'path';
 import crypto from 'crypto';
+import type { OpenClawConfig, HookMapping, CliConfig, ProxyRoutes, ProxyRouteConfig } from '../types.js';
 
 const OPENCLAW_DIR = join(homedir(), '.openclaw');
 const OPENCLAW_JSON = join(OPENCLAW_DIR, 'openclaw.json');
@@ -14,16 +17,16 @@ export { OPENCLAW_JSON, HOOKS_PROXY_PATH, OPENCLAW_DIR, GOGCLI_DIR, CLI_CONFIG_D
 
 // ─── OpenClaw Config ────────────────────────────────────────
 
-export async function readOpenClawConfig() {
+export async function readOpenClawConfig(): Promise<OpenClawConfig | null> {
   try {
     const raw = await readFile(OPENCLAW_JSON, 'utf8');
-    return JSON.parse(raw);
+    return JSON.parse(raw) as OpenClawConfig;
   } catch {
     return null;
   }
 }
 
-export async function writeOpenClawConfig(config) {
+export async function writeOpenClawConfig(config: OpenClawConfig): Promise<void> {
   config.meta = {
     ...config.meta,
     lastTouchedAt: new Date().toISOString(),
@@ -31,18 +34,17 @@ export async function writeOpenClawConfig(config) {
   await writeFile(OPENCLAW_JSON, JSON.stringify(config, null, 2) + '\n', 'utf8');
 }
 
-export async function getHookToken() {
+export async function getHookToken(): Promise<string | null> {
   const config = await readOpenClawConfig();
-  return config?.hooks?.token || null;
+  return config?.hooks?.token ?? null;
 }
 
-export async function getGatewayPort() {
+export async function getGatewayPort(): Promise<number> {
   const config = await readOpenClawConfig();
-  return config?.gateway?.port || 18789;
+  return config?.gateway?.port ?? 18789;
 }
 
-export async function getHooksProxyPort() {
-  // Read from the hooks-proxy service
+export async function getHooksProxyPort(): Promise<number> {
   try {
     const serviceContent = await readFile(
       '/etc/systemd/system/openclaw-hooks-proxy.service',
@@ -60,7 +62,7 @@ export async function getHooksProxyPort() {
  * Add a hook mapping to openclaw.json hooks.mappings array.
  * Replaces existing mapping with same path match if present.
  */
-export async function addHookMapping(mapping) {
+export async function addHookMapping(mapping: HookMapping): Promise<void> {
   const config = await readOpenClawConfig();
   if (!config) throw new Error('openclaw.json not found');
 
@@ -81,7 +83,7 @@ export async function addHookMapping(mapping) {
 /**
  * Set the gmail section in openclaw.json hooks.gmail.
  */
-export async function setGmailConfig(gmailConfig) {
+export async function setGmailConfig(gmailConfig: { account?: string }): Promise<void> {
   const config = await readOpenClawConfig();
   if (!config) throw new Error('openclaw.json not found');
   if (!config.hooks) config.hooks = {};
@@ -91,32 +93,35 @@ export async function setGmailConfig(gmailConfig) {
 
 // ─── CLI Config ─────────────────────────────────────────────
 
-export async function readCliConfig() {
+export async function readCliConfig(): Promise<CliConfig> {
   try {
     const raw = await readFile(CLI_CONFIG_PATH, 'utf8');
-    return JSON.parse(raw);
+    return JSON.parse(raw) as CliConfig;
   } catch {
     return {};
   }
 }
 
-export async function writeCliConfig(config) {
+export async function writeCliConfig(config: CliConfig): Promise<void> {
   await mkdir(CLI_CONFIG_DIR, { recursive: true });
   await writeFile(CLI_CONFIG_PATH, JSON.stringify(config, null, 2) + '\n', 'utf8');
 }
 
-export async function getCliConfigValue(key) {
+export async function getCliConfigValue(key: string): Promise<unknown> {
   const config = await readCliConfig();
-  return key.split('.').reduce((obj, k) => obj?.[k], config);
+  return key.split('.').reduce<unknown>((obj, k) => {
+    if (obj && typeof obj === 'object') return (obj as Record<string, unknown>)[k];
+    return undefined;
+  }, config);
 }
 
-export async function setCliConfigValue(key, value) {
+export async function setCliConfigValue(key: string, value: unknown): Promise<void> {
   const config = await readCliConfig();
   const parts = key.split('.');
-  let obj = config;
+  let obj: Record<string, unknown> = config as Record<string, unknown>;
   for (let i = 0; i < parts.length - 1; i++) {
     if (!obj[parts[i]]) obj[parts[i]] = {};
-    obj = obj[parts[i]];
+    obj = obj[parts[i]] as Record<string, unknown>;
   }
   obj[parts[parts.length - 1]] = value;
   await writeCliConfig(config);
@@ -128,7 +133,7 @@ export async function setCliConfigValue(key, value) {
  * Read current ROUTES from hooks-proxy.mjs using regex extraction.
  * Returns the routes object or an empty object.
  */
-export async function readProxyRoutes() {
+export async function readProxyRoutes(): Promise<ProxyRoutes> {
   // First try our CLI config (source of truth)
   const cliConfig = await readCliConfig();
   if (cliConfig.proxyRoutes) return cliConfig.proxyRoutes;
@@ -138,19 +143,18 @@ export async function readProxyRoutes() {
     const content = await readFile(HOOKS_PROXY_PATH, 'utf8');
     const match = content.match(/const ROUTES\s*=\s*(\{[\s\S]*?\n\})/m);
     if (match) {
-      // Strip comment lines before parsing to avoid picking up examples
       const routesBlock = match[1]
         .split('\n')
         .filter((l) => !l.trim().startsWith('//'))
         .join('\n');
 
-      const routes = {};
+      const routes: ProxyRoutes = {};
       const routePattern = /"([^"]+)"\s*:\s*\{([^}]+)\}/g;
-      let m;
+      let m: RegExpExecArray | null;
       while ((m = routePattern.exec(routesBlock)) !== null) {
         const path = m[1];
         const body = m[2];
-        const entry = {};
+        const entry: ProxyRouteConfig = {};
         const secretMatch = body.match(/secret\s*:\s*"([^"]+)"/);
         const secretFieldMatch = body.match(/secretField\s*:\s*"([^"]+)"/);
         const secretHeaderMatch = body.match(/secretHeader\s*:\s*"([^"]+)"/);
@@ -171,7 +175,7 @@ export async function readProxyRoutes() {
 /**
  * Save routes to CLI config and regenerate hooks-proxy.mjs.
  */
-export async function writeProxyRoutes(routes) {
+export async function writeProxyRoutes(routes: ProxyRoutes): Promise<void> {
   await setCliConfigValue('proxyRoutes', routes);
   await regenerateHooksProxy(routes);
 }
@@ -179,7 +183,7 @@ export async function writeProxyRoutes(routes) {
 /**
  * Add or update a route in the hooks proxy.
  */
-export async function addProxyRoute(path, config) {
+export async function addProxyRoute(path: string, config: ProxyRouteConfig): Promise<void> {
   const routes = await readProxyRoutes();
   routes[path] = config;
   await writeProxyRoutes(routes);
@@ -188,19 +192,13 @@ export async function addProxyRoute(path, config) {
 /**
  * Regenerate hooks-proxy.mjs from routes.
  */
-export async function regenerateHooksProxy(routes) {
-  const { readFile: rf } = await import('fs/promises');
-  const { fileURLToPath } = await import('url');
-  const { dirname, join: pjoin } = await import('path');
-  const { createRequire } = await import('module');
-
-  // Find the template
+export async function regenerateHooksProxy(routes: ProxyRoutes): Promise<void> {
   const thisFile = fileURLToPath(import.meta.url);
-  const templatePath = pjoin(dirname(thisFile), '..', '..', 'templates', 'hooks-proxy.mjs');
+  const templatePath = join(dirname(thisFile), '..', '..', 'templates', 'hooks-proxy.mjs');
 
-  let template;
+  let template: string;
   try {
-    template = await rf(templatePath, 'utf8');
+    template = await readFile(templatePath, 'utf8');
   } catch {
     throw new Error(`Template not found: ${templatePath}`);
   }
@@ -210,10 +208,10 @@ export async function regenerateHooksProxy(routes) {
   await writeFile(HOOKS_PROXY_PATH, content, 'utf8');
 }
 
-function formatRoutesAsJs(routes) {
-  const lines = [];
+function formatRoutesAsJs(routes: ProxyRoutes): string {
+  const lines: string[] = [];
   for (const [path, cfg] of Object.entries(routes)) {
-    const parts = [];
+    const parts: string[] = [];
     if (cfg.upstream) {
       parts.push(`    upstream: ${JSON.stringify(cfg.upstream)}`);
     }
@@ -233,11 +231,11 @@ function formatRoutesAsJs(routes) {
 
 // ─── Helpers ────────────────────────────────────────────────
 
-export function generateToken(bytes = 24) {
+export function generateToken(bytes = 24): string {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
-export async function fileExists(path) {
+export async function fileExists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;

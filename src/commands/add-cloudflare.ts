@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import ora from 'ora';
 import { input, confirm, password } from '@inquirer/prompts';
-import { writeFile, mkdir } from 'fs/promises';
+import { writeFile } from 'fs/promises';
 
 import { run, runSafe, commandExists, runInteractive } from '../utils/exec.js';
 import {
@@ -9,13 +9,13 @@ import {
   detectCloudflaredToken, parseTunnelToken,
 } from '../utils/system.js';
 import {
-  setCliConfigValue, getCliConfigValue, readCliConfig, writeCliConfig,
+  setCliConfigValue, getCliConfigValue, readCliConfig,
 } from '../utils/config.js';
 import {
   initCloudflareConfig, detectHooksDomain, saveCloudflareConfig,
 } from '../utils/cloudflare.js';
 
-export async function addCloudflare(options) {
+export async function addCloudflare(_options: Record<string, unknown> = {}): Promise<void> {
   console.log('\n' + chalk.bold.cyan('☁️  Cloudflare Tunnel Setup') + '\n');
 
   if (!isRoot()) {
@@ -37,7 +37,6 @@ export async function addCloudflare(options) {
   if (cfStatus === 'active') {
     console.log(chalk.green('✓ Cloudflare tunnel already running'));
 
-    // Extract existing tunnel info
     const token = await detectCloudflaredToken();
     if (token) {
       const info = parseTunnelToken(token);
@@ -52,7 +51,6 @@ export async function addCloudflare(options) {
       default: false,
     });
     if (!reconfigure) {
-      // Just update the stored config
       await setupCliConfig();
       return;
     }
@@ -74,9 +72,10 @@ export async function addCloudflare(options) {
   console.log(chalk.dim('This domain will route external traffic to your hooks proxy.'));
   console.log(chalk.dim('Example: hooks.yourdomain.com\n'));
 
+  const existingDomain = await getCliConfigValue('hooksDomain');
   let hooksDomain = await input({
     message: 'Hooks domain (e.g. hooks.example.com):',
-    default: await getCliConfigValue('hooksDomain') || '',
+    default: typeof existingDomain === 'string' ? existingDomain : '',
   });
   hooksDomain = hooksDomain.trim().replace(/^https?:\/\//, '');
 
@@ -102,7 +101,7 @@ WantedBy=multi-user.target
     await enableAndStartService('cloudflared');
     svcSpinner.succeed('cloudflared service running');
   } catch (err) {
-    svcSpinner.fail(chalk.red(`Service setup failed: ${err.message}`));
+    svcSpinner.fail(chalk.red(`Service setup failed: ${(err as Error).message}`));
     process.exit(1);
   }
 
@@ -118,7 +117,7 @@ WantedBy=multi-user.target
     console.log(chalk.dim(`Tunnel info stored: account=${tunnelInfo.accountId} tunnel=${tunnelInfo.tunnelId}`));
   }
 
-  // ── API Token (optional, for programmatic route management) ──
+  // ── API Token (optional) ──────────────────────────────────
   console.log(chalk.bold('\nCloudflare API Token (optional)'));
   console.log(chalk.dim('Used to add routes programmatically when you run "openclawpro add gmail".'));
   console.log(chalk.dim('Create at: https://dash.cloudflare.com/profile/api-tokens'));
@@ -154,7 +153,7 @@ WantedBy=multi-user.target
   console.log('');
 }
 
-async function setupCliConfig() {
+async function setupCliConfig(): Promise<void> {
   const token = await detectCloudflaredToken();
   if (token) {
     const info = parseTunnelToken(token);
@@ -180,14 +179,9 @@ async function setupCliConfig() {
   }
 }
 
-async function installCloudflared() {
+async function installCloudflared(): Promise<void> {
   const spinner = ora('Installing cloudflared...').start();
   try {
-    // Detect architecture
-    const archResult = await runSafe('dpkg', ['--print-architecture']);
-    const arch = archResult?.stdout?.trim() || 'amd64';
-
-    // Use Cloudflare's apt repository
     await run('mkdir', ['-p', '/etc/apt/keyrings']);
     await run('bash', ['-c',
       'curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | gpg --dearmor -o /etc/apt/keyrings/cloudflare-main.gpg'
@@ -208,7 +202,7 @@ async function installCloudflared() {
       ]);
       spinner.succeed('cloudflared installed (direct download)');
     } catch (err2) {
-      spinner.fail(chalk.red(`Failed to install cloudflared: ${err2.message}`));
+      spinner.fail(chalk.red(`Failed to install cloudflared: ${(err2 as Error).message}`));
       process.exit(1);
     }
   }

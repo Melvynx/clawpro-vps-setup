@@ -1,20 +1,24 @@
 import { run, runSafe, commandExists } from './exec.js';
-import { readFile } from 'fs/promises';
+import { readFile, readdir, writeFile } from 'fs/promises';
 import { createServer } from 'net';
+import type {
+  ServiceStatus, SystemdUnit, GmailServiceInfo,
+  TunnelInfo, HooksProxyInfo, GCloudProject,
+} from '../types.js';
 
 export { commandExists };
 
 // ─── OS Detection ────────────────────────────────────────────
 
-export function isLinux() {
+export function isLinux(): boolean {
   return process.platform === 'linux';
 }
 
-export function isRoot() {
+export function isRoot(): boolean {
   return process.getuid?.() === 0;
 }
 
-export async function getOS() {
+export async function getOS(): Promise<string> {
   try {
     const { stdout } = await run('lsb_release', ['-si']);
     return stdout.trim().toLowerCase();
@@ -29,22 +33,22 @@ export async function getOS() {
   }
 }
 
-export async function isDebianBased() {
+export async function isDebianBased(): Promise<boolean> {
   const os = await getOS();
   return ['ubuntu', 'debian'].includes(os);
 }
 
 // ─── Command Checks ──────────────────────────────────────────
 
-export async function getVersion(cmd, versionFlag = '--version') {
+export async function getVersion(cmd: string, versionFlag = '--version'): Promise<string | null> {
   const result = await runSafe(cmd, [versionFlag]);
   if (!result) return null;
   const match = (result.stdout || result.stderr).match(/\d+\.\d+[\.\d]*/);
   return match ? match[0] : null;
 }
 
-export async function checkCommands(cmds) {
-  const results = {};
+export async function checkCommands(cmds: string[]): Promise<Record<string, boolean>> {
+  const results: Record<string, boolean> = {};
   await Promise.all(
     cmds.map(async (cmd) => {
       results[cmd] = await commandExists(cmd);
@@ -55,23 +59,23 @@ export async function checkCommands(cmds) {
 
 // ─── Port Utilities ──────────────────────────────────────────
 
-export async function getUsedPorts() {
+export async function getUsedPorts(): Promise<Set<number>> {
   const result = await runSafe('ss', ['-tlnp']);
   if (!result) return new Set();
-  const ports = new Set();
+  const ports = new Set<number>();
   const matches = result.stdout.matchAll(/:(\d+)\s/g);
   for (const m of matches) ports.add(Number(m[1]));
   return ports;
 }
 
-export async function findNextPort(startPort = 8788) {
+export async function findNextPort(startPort = 8788): Promise<number> {
   const used = await getUsedPorts();
   let port = startPort;
   while (used.has(port)) port++;
   return port;
 }
 
-export function isPortFree(port) {
+export function isPortFree(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const srv = createServer();
     srv.listen(port, '127.0.0.1', () => {
@@ -83,21 +87,21 @@ export function isPortFree(port) {
 
 // ─── Service Detection ───────────────────────────────────────
 
-export async function getServiceStatus(name) {
+export async function getServiceStatus(name: string): Promise<ServiceStatus> {
   const result = await runSafe('systemctl', ['is-active', name]);
   if (!result) return 'unknown';
-  return result.stdout.trim();
+  return result.stdout.trim() as ServiceStatus;
 }
 
-export async function isServiceRunning(name) {
+export async function isServiceRunning(name: string): Promise<boolean> {
   return (await getServiceStatus(name)) === 'active';
 }
 
-export async function listSystemdServices(pattern) {
+export async function listSystemdServices(pattern?: string): Promise<SystemdUnit[]> {
   const result = await runSafe('systemctl', ['list-units', '--type=service', '--no-pager', '-o', 'json']);
   if (!result) return [];
   try {
-    const units = JSON.parse(result.stdout);
+    const units = JSON.parse(result.stdout) as Array<{ unit: string; active: string }>;
     return units
       .filter((u) => !pattern || u.unit.includes(pattern))
       .map((u) => ({ name: u.unit, active: u.active === 'active' }));
@@ -118,7 +122,7 @@ export async function listSystemdServices(pattern) {
 
 // ─── Systemd Helpers ─────────────────────────────────────────
 
-export async function readSystemdService(name) {
+export async function readSystemdService(name: string): Promise<string | null> {
   try {
     const content = await readFile(`/etc/systemd/system/${name}`, 'utf8');
     return content;
@@ -127,25 +131,23 @@ export async function readSystemdService(name) {
   }
 }
 
-export async function writeSystemdService(name, content) {
-  const { writeFile } = await import('fs/promises');
+export async function writeSystemdService(name: string, content: string): Promise<void> {
   await writeFile(`/etc/systemd/system/${name}`, content, 'utf8');
   await run('systemctl', ['daemon-reload']);
 }
 
-export async function enableAndStartService(name) {
+export async function enableAndStartService(name: string): Promise<void> {
   await run('systemctl', ['enable', name]);
   await run('systemctl', ['start', name]);
 }
 
-export async function restartService(name) {
+export async function restartService(name: string): Promise<void> {
   await run('systemctl', ['restart', name]);
 }
 
 // ─── Gmail Services Detection ────────────────────────────────
 
-export async function detectGmailServices() {
-  const { readdir } = await import('fs/promises');
+export async function detectGmailServices(): Promise<string[]> {
   try {
     const files = await readdir('/etc/systemd/system');
     return files.filter((f) => f.startsWith('gmail-watch-') && f.endsWith('.service'));
@@ -154,7 +156,7 @@ export async function detectGmailServices() {
   }
 }
 
-export async function parseGmailServiceInfo(serviceFile) {
+export async function parseGmailServiceInfo(serviceFile: string): Promise<GmailServiceInfo | null> {
   const content = await readSystemdService(serviceFile);
   if (!content) return null;
 
@@ -166,27 +168,27 @@ export async function parseGmailServiceInfo(serviceFile) {
 
   return {
     serviceName: serviceFile.replace('.service', ''),
-    account: accountMatch?.[1] || null,
+    account: accountMatch?.[1] ?? null,
     port: portMatch ? Number(portMatch[1]) : null,
-    hookName: hookNameMatch?.[1] || null,
-    topic: topicMatch?.[1] || null,
-    subscription: subscriptionMatch?.[1] || null,
+    hookName: hookNameMatch?.[1] ?? null,
+    topic: topicMatch?.[1] ?? null,
+    subscription: subscriptionMatch?.[1] ?? null,
   };
 }
 
 // ─── Cloudflare Detection ────────────────────────────────────
 
-export async function detectCloudflaredToken() {
+export async function detectCloudflaredToken(): Promise<string | null> {
   const content = await readSystemdService('cloudflared.service');
   if (!content) return null;
   const match = content.match(/--token\s+(\S+)/);
   return match ? match[1] : null;
 }
 
-export function parseTunnelToken(token) {
+export function parseTunnelToken(token: string): TunnelInfo | null {
   try {
     const payload = Buffer.from(token, 'base64').toString('utf8');
-    const parsed = JSON.parse(payload);
+    const parsed = JSON.parse(payload) as { a: string; t: string };
     return {
       accountId: parsed.a,
       tunnelId: parsed.t,
@@ -198,7 +200,7 @@ export function parseTunnelToken(token) {
 
 // ─── Hooks Proxy Detection ───────────────────────────────────
 
-export async function detectHooksProxyInfo() {
+export async function detectHooksProxyInfo(): Promise<HooksProxyInfo | null> {
   const content = await readSystemdService('openclaw-hooks-proxy.service');
   if (!content) return null;
 
@@ -206,44 +208,42 @@ export async function detectHooksProxyInfo() {
   const portMatch = content.match(/PORT=(\d+)/);
 
   return {
-    token: tokenMatch?.[1] || null,
+    token: tokenMatch?.[1] ?? null,
     port: portMatch ? Number(portMatch[1]) : 18800,
   };
 }
 
 // ─── gcloud helpers ──────────────────────────────────────────
 
-export async function gcloudListProjects() {
+export async function gcloudListProjects(): Promise<GCloudProject[]> {
   const result = await runSafe('gcloud', ['projects', 'list', '--format=json']);
   if (!result?.stdout) return [];
   try {
-    return JSON.parse(result.stdout).map((p) => ({
-      id: p.projectId,
-      name: p.name,
-    }));
+    const raw = JSON.parse(result.stdout) as Array<{ projectId: string; name: string }>;
+    return raw.map((p) => ({ id: p.projectId, name: p.name }));
   } catch {
     return [];
   }
 }
 
-export async function gcloudGetCurrentProject() {
+export async function gcloudGetCurrentProject(): Promise<string | null> {
   const result = await runSafe('gcloud', ['config', 'get-value', 'project']);
   return result?.stdout?.trim() || null;
 }
 
-export async function gcloudIsAuthenticated() {
+export async function gcloudIsAuthenticated(): Promise<boolean> {
   const result = await runSafe('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)']);
   return !!(result?.stdout?.trim());
 }
 
-export async function gcloudGetActiveAccount() {
+export async function gcloudGetActiveAccount(): Promise<string | null> {
   const result = await runSafe('gcloud', ['config', 'get-value', 'account']);
   return result?.stdout?.trim() || null;
 }
 
 // ─── Network ─────────────────────────────────────────────────
 
-export async function getPublicIP() {
+export async function getPublicIP(): Promise<string | null> {
   const result = await runSafe('curl', ['-s', '--max-time', '5', 'https://api.ipify.org']);
   return result?.stdout?.trim() || null;
 }

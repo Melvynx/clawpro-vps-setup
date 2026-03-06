@@ -1,18 +1,17 @@
 import chalk from 'chalk';
 import ora from 'ora';
 import { input, confirm, select, password } from '@inquirer/prompts';
-import { readFile, writeFile, mkdir, access } from 'fs/promises';
+import { readFile, writeFile, mkdir } from 'fs/promises';
 import { join } from 'path';
-import { homedir } from 'os';
 import crypto from 'crypto';
 
 import { run, runSafe, runInteractive, commandExists } from '../utils/exec.js';
 import {
-  readOpenClawConfig, writeOpenClawConfig,
-  readCliConfig, writeCliConfig, setCliConfigValue, getCliConfigValue,
+  readOpenClawConfig,
+  readCliConfig, setCliConfigValue, getCliConfigValue,
   generateToken, fileExists,
   addHookMapping, readProxyRoutes, writeProxyRoutes,
-  OPENCLAW_DIR, GOGCLI_DIR,
+  GOGCLI_DIR,
 } from '../utils/config.js';
 import {
   detectCloudflaredToken, parseTunnelToken,
@@ -21,26 +20,24 @@ import {
   findNextPort, writeSystemdService, enableAndStartService, restartService,
 } from '../utils/system.js';
 import {
-  detectHooksDomain, addTunnelHostname, initCloudflareConfig,
+  detectHooksDomain,
 } from '../utils/cloudflare.js';
-
-const HOOK_PATH_PREFIX = '/gmail-';
+import type { AddGmailOptions, GmailServiceOptions, HookMapping } from '../types.js';
 
 // ─── Helpers ─────────────────────────────────────────────────
 
-function deriveShortName(email) {
+function deriveShortName(email: string): string {
   const local = email.split('@')[0].toLowerCase();
-  // Sanitize: only alphanumeric and hyphens
   return local.replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
 }
 
-function deriveHookName(email, hookNameOpt) {
+function deriveHookName(email: string, hookNameOpt?: string): string {
   if (hookNameOpt) return hookNameOpt;
   const name = deriveShortName(email);
   return `gmail-${name}`;
 }
 
-function generateMessageTemplate(email, alias, channel, target) {
+function generateMessageTemplate(email: string, alias: string, channel: string, target: string): string {
   return (
     `You manage ${email}.\n\nEMAIL:\nFrom: {{messages[0].from}}\nSubject: {{messages[0].subject}}\nSnippet: {{messages[0].snippet}}\nBody:\n{{messages[0].body}}\n\nRULES:\n` +
     `- If from/subject/snippet/body are all empty (or effectively empty placeholders), send nothing and reply NO_REPLY.\n` +
@@ -59,9 +56,9 @@ function generateMessageTemplate(email, alias, channel, target) {
   );
 }
 
-async function getUsedGmailPorts() {
+async function getUsedGmailPorts(): Promise<Set<number>> {
   const services = await detectGmailServices();
-  const ports = new Set();
+  const ports = new Set<number>();
   for (const svc of services) {
     const info = await parseGmailServiceInfo(svc);
     if (info?.port) ports.add(info.port);
@@ -69,20 +66,15 @@ async function getUsedGmailPorts() {
   return ports;
 }
 
-async function getNextGmailPort() {
+async function getNextGmailPort(): Promise<number> {
   const used = await getUsedGmailPorts();
   let port = 8788;
   while (used.has(port)) port++;
   return port;
 }
 
-function buildGmailRunServiceContent(opts) {
-  const {
-    email, port, topic, subscription, pushToken,
-    hookUrl, hookToken, gogKeyrungPassword,
-  } = opts;
-
-  const shortDesc = email.replace('@', '-at-').replace(/\./g, '-');
+function buildGmailRunServiceContent(opts: GmailServiceOptions): string {
+  const { email, port, topic, subscription, pushToken, hookUrl, hookToken, gogKeyrungPassword } = opts;
   const env = `HOME=/root XDG_CONFIG_HOME=/root/.config GOG_KEYRING_PASSWORD=${gogKeyrungPassword}`;
 
   return `[Unit]
@@ -103,7 +95,7 @@ WantedBy=multi-user.target
 
 // ─── Main Command ─────────────────────────────────────────────
 
-export async function addGmail(options) {
+export async function addGmail(options: AddGmailOptions): Promise<void> {
   console.log('\n' + chalk.bold.cyan('📧 Add Gmail Account') + '\n');
 
   // ── Step 1: Prerequisites ──────────────────────────────────
@@ -115,7 +107,7 @@ export async function addGmail(options) {
     commandExists('openclaw'),
     commandExists('cloudflared'),
   ]);
-  const [hasGcloud, hasGog, hasOpenclaw, hasCloudflared] = checks;
+  const [hasGcloud, hasGog, hasOpenclaw] = checks;
 
   if (!hasGcloud) {
     console.error(chalk.red('✗ gcloud not installed. Run: openclawpro setup'));
@@ -169,7 +161,7 @@ export async function addGmail(options) {
 
   let projectId = options.project;
   if (!projectId) {
-    projectId = await gcloudGetCurrentProject();
+    projectId = await gcloudGetCurrentProject() ?? undefined;
   }
 
   if (!projectId) {
@@ -196,7 +188,7 @@ export async function addGmail(options) {
     await run('gcloud', ['services', 'enable', 'pubsub.googleapis.com', '--project', projectId]);
     enableSpinner.succeed(chalk.green('Gmail API + Pub/Sub API enabled'));
   } catch (err) {
-    enableSpinner.warn(chalk.yellow(`Warning: ${err.message.split('\n')[0]}`));
+    enableSpinner.warn(chalk.yellow(`Warning: ${(err as Error).message.split('\n')[0]}`));
   }
 
   // ── Step 5: OAuth Credentials ──────────────────────────────
@@ -205,7 +197,7 @@ export async function addGmail(options) {
   const credsPath = join(GOGCLI_DIR, 'google-oauth-client.json');
   const altCredsPath = join(GOGCLI_DIR, 'credentials.json');
 
-  let credsFile = null;
+  let credsFile: string | null = null;
   if (await fileExists(credsPath)) {
     credsFile = credsPath;
     console.log(chalk.green(`✓ Found credentials: ${credsPath}`));
@@ -213,19 +205,17 @@ export async function addGmail(options) {
     credsFile = altCredsPath;
     console.log(chalk.green(`✓ Found credentials: ${altCredsPath}`));
   } else {
-    // Try to create via gcloud
     console.log(chalk.yellow('No OAuth credentials found. Attempting to create via gcloud...'));
 
     let created = false;
 
-    // Try to set up consent screen
     try {
       const brandsResult = await runSafe('gcloud', [
         'alpha', 'iap', 'oauth-brands', 'list',
         `--project=${projectId}`,
         '--format=json',
       ]);
-      const brands = brandsResult?.stdout ? JSON.parse(brandsResult.stdout) : [];
+      const brands: Array<{ name: string }> = brandsResult?.stdout ? JSON.parse(brandsResult.stdout) : [];
 
       if (brands.length === 0) {
         const supportEmail = activeAccount || email;
@@ -237,13 +227,12 @@ export async function addGmail(options) {
         ]);
       }
 
-      // Try to create OAuth client
       const brandsResult2 = await run('gcloud', [
         'alpha', 'iap', 'oauth-brands', 'list',
         `--project=${projectId}`,
         '--format=json',
       ]);
-      const brands2 = JSON.parse(brandsResult2.stdout);
+      const brands2 = JSON.parse(brandsResult2.stdout) as Array<{ name: string }>;
       if (brands2.length > 0) {
         const brandName = brands2[0].name;
         const clientResult = await run('gcloud', [
@@ -251,8 +240,7 @@ export async function addGmail(options) {
           '--display_name=OpenClaw Gmail Client',
           '--format=json',
         ]);
-        const clientData = JSON.parse(clientResult.stdout);
-        // Convert IAP client to OAuth client format
+        const clientData = JSON.parse(clientResult.stdout) as { name: string; secret: string };
         const oauthCreds = {
           installed: {
             client_id: clientData.name.split('/').pop(),
@@ -268,7 +256,7 @@ export async function addGmail(options) {
         created = true;
         console.log(chalk.green('✓ OAuth credentials created automatically'));
       }
-    } catch (err) {
+    } catch {
       // gcloud alpha approach failed - show manual instructions
     }
 
@@ -287,7 +275,6 @@ export async function addGmail(options) {
      ${chalk.dim(`scp ~/Downloads/client_secret_*.json root@SERVER:${credsPath}`)}
 `));
 
-      // Check for downloaded file or ask for path
       const waitForFile = await confirm({
         message: 'Have you uploaded the credentials file?',
       });
@@ -320,20 +307,17 @@ export async function addGmail(options) {
   // ── Step 6: Authenticate gog ───────────────────────────────
   console.log(chalk.bold('\nStep 5: Authenticating Gmail account with gog...'));
 
-  // Check if already authenticated
   const gogListResult = await runSafe('gog', ['auth', 'list']);
   const alreadyAuthed = gogListResult?.stdout?.includes(email);
 
   if (!alreadyAuthed) {
-    // Get gog keyring password
-    let gogKeyringPassword = await getCliConfigValue('gogKeyrringPassword');
+    let gogKeyringPassword = await getCliConfigValue('gogKeyrringPassword') as string | undefined;
     if (!gogKeyringPassword) {
       console.log(chalk.dim('gog uses an encrypted keyring for OAuth tokens.'));
       gogKeyringPassword = await password({
         message: 'GOG keyring password (used to encrypt tokens):',
       });
       if (!gogKeyringPassword) {
-        // Generate one
         gogKeyringPassword = crypto.randomBytes(16).toString('hex');
         console.log(chalk.yellow(`Generated keyring password: ${chalk.bold(gogKeyringPassword)}`));
         console.log(chalk.dim('Save this - you will need it if you reinstall.'));
@@ -341,19 +325,17 @@ export async function addGmail(options) {
       await setCliConfigValue('gogKeyrringPassword', gogKeyringPassword);
     }
 
-    // Set credentials
     const setCredsSpinner = ora('Setting OAuth credentials in gog...').start();
     try {
-      await run('gog', ['auth', 'credentials', 'set', credsFile], {
+      await run('gog', ['auth', 'credentials', 'set', credsFile!], {
         env: { GOG_KEYRING_PASSWORD: gogKeyringPassword },
       });
       setCredsSpinner.succeed('OAuth credentials set');
     } catch (err) {
-      setCredsSpinner.fail(chalk.red(`Failed to set credentials: ${err.message}`));
+      setCredsSpinner.fail(chalk.red(`Failed to set credentials: ${(err as Error).message}`));
       process.exit(1);
     }
 
-    // Run gog auth add interactively
     console.log(chalk.bold('\nAuthenticating Gmail account:'));
     console.log(chalk.dim('You will see a URL to open in your browser. After auth, paste the redirect URL.\n'));
 
@@ -362,7 +344,7 @@ export async function addGmail(options) {
         env: { GOG_KEYRING_PASSWORD: gogKeyringPassword },
       });
     } catch (err) {
-      console.error(chalk.red(`Authentication failed: ${err.message}`));
+      console.error(chalk.red(`Authentication failed: ${(err as Error).message}`));
       process.exit(1);
     }
   } else {
@@ -375,7 +357,7 @@ export async function addGmail(options) {
     await run('gog', ['gmail', 'search', 'in:inbox', '--account', email, '--limit', '1']);
     verifySpinner.succeed(chalk.green(`Gmail account ${email} authenticated`));
   } catch (err) {
-    verifySpinner.fail(chalk.red(`Verification failed: ${err.message}`));
+    verifySpinner.fail(chalk.red(`Verification failed: ${(err as Error).message}`));
     console.log(chalk.yellow('Continuing anyway - you can verify manually.'));
   }
 
@@ -392,14 +374,12 @@ export async function addGmail(options) {
 
   const port = options.port ? Number(options.port) : await getNextGmailPort();
   const pushToken = generateToken(24);
-  const hookName = deriveHookName(email, options.hookName);
   const topicName = `gog-gmail-watch-${alias}`;
   const subscriptionName = `gog-gmail-watch-push-${alias}`;
   const topic = `projects/${projectId}/topics/${topicName}`;
   const pushEndpoint = `https://${hooksDomain}/${hookName}/gmail-pubsub?token=${pushToken}`;
   const hookUrl = `http://127.0.0.1:18789/hooks/${hookName}`;
 
-  // Get hook token from openclaw.json
   const ocConfig = await readOpenClawConfig();
   if (!ocConfig) {
     console.error(chalk.red('openclaw.json not found. Is OpenClaw installed?'));
@@ -435,7 +415,7 @@ export async function addGmail(options) {
     await run('openclaw', setupArgs);
     setupSpinner.succeed(chalk.green('Gmail watch active'));
   } catch (err) {
-    setupSpinner.fail(chalk.red(`Setup failed: ${err.message}`));
+    setupSpinner.fail(chalk.red(`Setup failed: ${(err as Error).message}`));
     console.log(chalk.yellow('\nYou can retry manually:'));
     console.log(chalk.dim(`openclaw webhooks gmail setup --account ${email} --project ${projectId} --push-endpoint "${pushEndpoint}" --hook-url ${hookUrl} --hook-token ${hookToken} --tailscale off`));
     const cont = await confirm({ message: 'Continue anyway?' });
@@ -451,7 +431,7 @@ export async function addGmail(options) {
 
     const messageTemplate = generateMessageTemplate(email, alias, channel, target);
 
-    const mapping = {
+    const mapping: HookMapping = {
       match: { path: hookName },
       messageTemplate,
       deliver: false,
@@ -464,7 +444,7 @@ export async function addGmail(options) {
     await addHookMapping(mapping);
     mappingSpinner.succeed(chalk.green('Hook mapping added'));
   } catch (err) {
-    mappingSpinner.fail(chalk.red(`Failed to add hook mapping: ${err.message}`));
+    mappingSpinner.fail(chalk.red(`Failed to add hook mapping: ${(err as Error).message}`));
     process.exit(1);
   }
 
@@ -478,10 +458,9 @@ export async function addGmail(options) {
     await writeProxyRoutes(routes);
     proxySpinner.succeed(chalk.green('Hooks proxy updated'));
   } catch (err) {
-    proxySpinner.fail(chalk.yellow(`Warning: ${err.message} - you may need to update hooks-proxy.mjs manually`));
+    proxySpinner.fail(chalk.yellow(`Warning: ${(err as Error).message} - you may need to update hooks-proxy.mjs manually`));
   }
 
-  // Restart hooks proxy
   try {
     await restartService('openclaw-hooks-proxy');
   } catch {}
@@ -491,7 +470,7 @@ export async function addGmail(options) {
   const serviceName = `gmail-watch-${alias}.service`;
 
   try {
-    let gogKeyringPassword = await getCliConfigValue('gogKeyrringPassword');
+    let gogKeyringPassword = await getCliConfigValue('gogKeyrringPassword') as string | undefined;
     if (!gogKeyringPassword) {
       svcSpinner.stop();
       gogKeyringPassword = await password({
@@ -516,7 +495,7 @@ export async function addGmail(options) {
     await enableAndStartService(serviceName);
     svcSpinner.succeed(chalk.green(`Service ${serviceName} running`));
   } catch (err) {
-    svcSpinner.fail(chalk.red(`Service creation failed: ${err.message}`));
+    svcSpinner.fail(chalk.red(`Service creation failed: ${(err as Error).message}`));
     process.exit(1);
   }
 
@@ -533,7 +512,6 @@ export async function addGmail(options) {
     restartSpinner.succeed('OpenClaw gateway restarted');
   } catch {
     try {
-      // Try user service
       await run('systemctl', ['--user', 'restart', 'openclaw-gateway']);
       restartSpinner.succeed('OpenClaw gateway restarted (user service)');
     } catch {
@@ -556,11 +534,12 @@ export async function addGmail(options) {
       testSpinner.succeed('Test email sent');
       console.log(chalk.dim('Wait 10-30 seconds for the Telegram notification...'));
     } catch (err) {
-      testSpinner.fail(chalk.yellow(`Could not send test email: ${err.message}`));
+      testSpinner.fail(chalk.yellow(`Could not send test email: ${(err as Error).message}`));
     }
   }
 
   // ── Summary ────────────────────────────────────────────────
+  const svcBaseName = serviceName.replace('.service', '');
   console.log('\n' + chalk.bold.green('✅ Gmail notifications configured!') + '\n');
   console.log(chalk.bold(`Email:      `) + email);
   console.log(chalk.bold(`Service:    `) + serviceName);
@@ -572,8 +551,8 @@ export async function addGmail(options) {
   }
   console.log('');
   console.log(chalk.bold('Commands:'));
-  console.log(`  Status:   ${chalk.cyan(`systemctl status ${serviceName.replace('.service', '')}`)}`);
-  console.log(`  Logs:     ${chalk.cyan(`journalctl -u ${serviceName.replace('.service', '')} -f`)}`);
-  console.log(`  Restart:  ${chalk.cyan(`systemctl restart ${serviceName.replace('.service', '')}`)}`);
+  console.log(`  Status:   ${chalk.cyan(`systemctl status ${svcBaseName}`)}`);
+  console.log(`  Logs:     ${chalk.cyan(`journalctl -u ${svcBaseName} -f`)}`);
+  console.log(`  Restart:  ${chalk.cyan(`systemctl restart ${svcBaseName}`)}`);
   console.log('');
 }

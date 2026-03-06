@@ -3,19 +3,20 @@ import chalk from 'chalk';
 import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import type { SetupOptions, AddGmailOptions, AddWebhookOptions } from './types.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-async function getVersion() {
+async function getVersion(): Promise<string> {
   try {
-    const pkg = JSON.parse(await readFile(join(__dirname, '..', 'package.json'), 'utf8'));
+    const pkg = JSON.parse(await readFile(join(__dirname, '..', 'package.json'), 'utf8')) as { version: string };
     return pkg.version;
   } catch {
     return '0.0.0';
   }
 }
 
-export async function main() {
+export async function main(): Promise<void> {
   const version = await getVersion();
   const program = new Command();
 
@@ -31,7 +32,7 @@ export async function main() {
     .option('--force', 'Force reinstall even if already installed')
     .option('--skip-install', 'Skip package installation')
     .option('--no-security', 'Skip security hardening')
-    .action(async (options) => {
+    .action(async (options: SetupOptions) => {
       const { setup } = await import('./commands/setup.js');
       await setup(options);
     });
@@ -51,7 +52,7 @@ export async function main() {
     .option('--model <model>', 'AI model for email analysis', 'anthropic/claude-sonnet-4-5')
     .option('--channel <channel>', 'Notification channel', 'telegram')
     .option('--target <id>', 'Telegram chat/group ID for notifications')
-    .action(async (options) => {
+    .action(async (options: AddGmailOptions) => {
       const { addGmail } = await import('./commands/add-gmail.js');
       await addGmail(options);
     });
@@ -65,7 +66,7 @@ export async function main() {
     .option('--secret-header <header>', 'Header for secret (e.g. stripe-signature)')
     .option('--model <model>', 'AI model for processing', 'anthropic/claude-sonnet-4-5')
     .option('--target <id>', 'Telegram chat/group ID for notifications')
-    .action(async (options) => {
+    .action(async (options: AddWebhookOptions) => {
       const { addWebhook } = await import('./commands/add-webhook.js');
       await addWebhook(options);
     });
@@ -73,9 +74,9 @@ export async function main() {
   add
     .command('cloudflare')
     .description('Setup or reconfigure Cloudflare Tunnel')
-    .action(async (options) => {
+    .action(async () => {
       const { addCloudflare } = await import('./commands/add-cloudflare.js');
-      await addCloudflare(options);
+      await addCloudflare();
     });
 
   add
@@ -96,16 +97,14 @@ export async function main() {
     });
 
   // ── Error handling ───────────────────────────────────────
-  program.on('command:*', (operands) => {
+  program.on('command:*', (operands: string[]) => {
     console.error(chalk.red(`Unknown command: ${operands.join(' ')}`));
     console.log(chalk.dim('Run: openclawpro --help'));
     process.exit(1);
   });
 
-  // Catch unhandled errors
-  process.on('uncaughtException', (err) => {
+  process.on('uncaughtException', (err: Error) => {
     if (err.name === 'ExitPromptError') {
-      // User pressed Ctrl+C
       console.log('\n' + chalk.dim('Cancelled.'));
       process.exit(0);
     }
@@ -114,13 +113,14 @@ export async function main() {
     process.exit(1);
   });
 
-  process.on('unhandledRejection', (err) => {
-    if (err?.name === 'ExitPromptError') {
+  process.on('unhandledRejection', (err: unknown) => {
+    const e = err as Error | undefined;
+    if (e?.name === 'ExitPromptError') {
       console.log('\n' + chalk.dim('Cancelled.'));
       process.exit(0);
     }
-    console.error(chalk.red(`\nError: ${err?.message || err}`));
-    if (process.env.DEBUG) console.error(err?.stack);
+    console.error(chalk.red(`\nError: ${e?.message || err}`));
+    if (process.env.DEBUG) console.error(e?.stack);
     process.exit(1);
   });
 

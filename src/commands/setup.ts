@@ -1,9 +1,11 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { confirm, input, select } from '@inquirer/prompts';
-import { readFile, writeFile, mkdir, appendFile, access } from 'fs/promises';
+import { confirm, input } from '@inquirer/prompts';
+import { readFile, writeFile, mkdir, appendFile } from 'fs/promises';
 import { join } from 'path';
 import { homedir } from 'os';
+import { fileURLToPath } from 'url';
+import { dirname } from 'path';
 
 import { run, runSafe, commandExists, runInteractive } from '../utils/exec.js';
 import {
@@ -11,14 +13,15 @@ import {
   writeSystemdService, enableAndStartService, restartService,
 } from '../utils/system.js';
 import {
-  readOpenClawConfig, writeOpenClawConfig,
-  getHookToken, getCliConfigValue, setCliConfigValue,
-  OPENCLAW_DIR, HOOKS_PROXY_PATH, generateToken, fileExists,
+  readOpenClawConfig,
+  getCliConfigValue,
+  OPENCLAW_DIR, HOOKS_PROXY_PATH, generateToken,
   readProxyRoutes, writeProxyRoutes,
 } from '../utils/config.js';
 import {
   detectTunnelInfo, getCloudflareConfig, saveCloudflareConfig,
 } from '../utils/cloudflare.js';
+import type { SetupOptions } from '../types.js';
 
 const HOOKS_PROXY_SERVICE = 'openclaw-hooks-proxy';
 const GATEWAY_SERVICE = 'openclaw-gateway';
@@ -26,24 +29,24 @@ const HOOKS_PROXY_PORT = 18800;
 
 // ─── Step helpers ─────────────────────────────────────────────
 
-function stepHeader(num, title) {
+function stepHeader(num: number, title: string): void {
   console.log('\n' + chalk.bold.blue(`Step ${num}: ${title}`));
   console.log(chalk.dim('─'.repeat(50)));
 }
 
-async function skip(reason) {
+function skip(reason: string): void {
   console.log(chalk.dim(`  ↷ Skipping: ${reason}`));
 }
 
 // ─── Installation helpers ─────────────────────────────────────
 
-async function aptInstall(...packages) {
+async function aptInstall(...packages: string[]): Promise<void> {
   await run('apt-get', ['install', '-y', ...packages], {
     env: { DEBIAN_FRONTEND: 'noninteractive' },
   });
 }
 
-async function aptUpdate() {
+async function aptUpdate(): Promise<void> {
   await run('apt-get', ['update', '-qq'], {
     env: { DEBIAN_FRONTEND: 'noninteractive' },
   });
@@ -51,7 +54,7 @@ async function aptUpdate() {
 
 // ─── Individual Installers ────────────────────────────────────
 
-async function installNodejs() {
+async function installNodejs(): Promise<void> {
   const existing = await getVersion('node');
   if (existing && parseInt(existing) >= 22) {
     console.log(chalk.dim(`  node ${existing} already installed`));
@@ -60,7 +63,6 @@ async function installNodejs() {
 
   const spinner = ora('Installing Node.js 22...').start();
   try {
-    // Use NodeSource setup script
     await run('bash', ['-c',
       'curl -fsSL https://deb.nodesource.com/setup_22.x | bash -'
     ]);
@@ -68,11 +70,11 @@ async function installNodejs() {
     const v = await getVersion('node');
     spinner.succeed(`Node.js ${v} installed`);
   } catch (err) {
-    spinner.fail(chalk.red(`Node.js install failed: ${err.message}`));
+    spinner.fail(chalk.red(`Node.js install failed: ${(err as Error).message}`));
   }
 }
 
-async function installOpenclaw() {
+async function installOpenclaw(): Promise<void> {
   const existing = await commandExists('openclaw');
   if (existing) {
     const v = await getVersion('openclaw');
@@ -85,12 +87,12 @@ async function installOpenclaw() {
     await run('npm', ['install', '-g', 'openclaw']);
     spinner.succeed('OpenClaw installed');
   } catch (err) {
-    spinner.fail(chalk.red(`OpenClaw install failed: ${err.message}`));
+    spinner.fail(chalk.red(`OpenClaw install failed: ${(err as Error).message}`));
     spinner.info(chalk.yellow('Try manually: npm install -g openclaw'));
   }
 }
 
-async function installGhCli() {
+async function installGhCli(): Promise<void> {
   const existing = await commandExists('gh');
   if (existing) {
     console.log(chalk.dim('  gh already installed'));
@@ -104,11 +106,11 @@ async function installGhCli() {
     ]);
     spinner.succeed('GitHub CLI installed');
   } catch (err) {
-    spinner.fail(chalk.red(`gh install failed: ${err.message}`));
+    spinner.fail(chalk.red(`gh install failed: ${(err as Error).message}`));
   }
 }
 
-async function installClaudeCode() {
+async function installClaudeCode(): Promise<void> {
   const existing = await commandExists('claude');
   if (existing) {
     console.log(chalk.dim('  claude already installed'));
@@ -120,11 +122,11 @@ async function installClaudeCode() {
     await run('npm', ['install', '-g', '@anthropic-ai/claude-code']);
     spinner.succeed('Claude Code installed');
   } catch (err) {
-    spinner.fail(chalk.red(`Claude Code install failed: ${err.message}`));
+    spinner.fail(chalk.red(`Claude Code install failed: ${(err as Error).message}`));
   }
 }
 
-async function installBun() {
+async function installBun(): Promise<void> {
   const existing = await commandExists('bun');
   if (existing) {
     const v = await getVersion('bun');
@@ -135,15 +137,14 @@ async function installBun() {
   const spinner = ora('Installing Bun...').start();
   try {
     await run('bash', ['-c', 'curl -fsSL https://bun.sh/install | bash']);
-    // Symlink to /usr/local/bin
     await runSafe('bash', ['-c', 'ln -sf ~/.bun/bin/bun /usr/local/bin/bun 2>/dev/null || true']);
     spinner.succeed('Bun installed');
   } catch (err) {
-    spinner.fail(chalk.red(`Bun install failed: ${err.message}`));
+    spinner.fail(chalk.red(`Bun install failed: ${(err as Error).message}`));
   }
 }
 
-async function installCloudflared() {
+async function installCloudflared(): Promise<void> {
   const existing = await commandExists('cloudflared');
   if (existing) {
     console.log(chalk.dim('  cloudflared already installed'));
@@ -172,12 +173,12 @@ async function installCloudflared() {
       ]);
       spinner.succeed('cloudflared installed (direct download)');
     } catch (err2) {
-      spinner.fail(chalk.red(`cloudflared install failed: ${err2.message}`));
+      spinner.fail(chalk.red(`cloudflared install failed: ${(err2 as Error).message}`));
     }
   }
 }
 
-async function installGcloud() {
+async function installGcloud(): Promise<void> {
   const existing = await commandExists('gcloud');
   if (existing) {
     console.log(chalk.dim('  gcloud already installed'));
@@ -192,26 +193,24 @@ async function installGcloud() {
     await runSafe('bash', ['-c', 'ln -sf ~/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud 2>/dev/null || true']);
     spinner.succeed('gcloud installed (may need shell restart)');
   } catch (err) {
-    spinner.fail(chalk.red(`gcloud install failed: ${err.message}`));
+    spinner.fail(chalk.red(`gcloud install failed: ${(err as Error).message}`));
     spinner.info(chalk.yellow('Install manually: https://cloud.google.com/sdk/docs/install'));
   }
 }
 
 // ─── Security Hardening ───────────────────────────────────────
 
-async function runSecurityHardening() {
+async function runSecurityHardening(): Promise<void> {
   const { addSecurity } = await import('./add-security.js');
   await addSecurity();
 }
 
 // ─── Hooks Proxy Service ──────────────────────────────────────
 
-async function setupHooksProxy(hookToken, gatewayPort) {
-  // Create the hooks-proxy.mjs
+async function setupHooksProxy(hookToken: string, _gatewayPort: number): Promise<void> {
   const routes = await readProxyRoutes();
-  await writeProxyRoutes(routes);  // Regenerate from template
+  await writeProxyRoutes(routes);
 
-  // Create systemd service
   const svcContent = `[Unit]
 Description=OpenClaw Hooks Proxy (auth injection for external webhooks)
 After=network-online.target
@@ -234,20 +233,14 @@ WantedBy=multi-user.target
 
 // ─── Gateway Service ──────────────────────────────────────────
 
-async function setupGatewayService() {
-  const svcPath = join(process.cwd(), 'node_modules', '.bin', 'openclaw');
-  const { fileURLToPath } = await import('url');
-  const { dirname, join: pjoin } = await import('path');
-
-  // Load gateway template
+async function setupGatewayService(): Promise<void> {
   const thisFile = fileURLToPath(import.meta.url);
-  const templatePath = pjoin(dirname(thisFile), '..', '..', 'templates', 'gateway-service.template');
+  const templatePath = join(dirname(thisFile), '..', '..', 'templates', 'gateway-service.template');
 
-  let svcContent;
+  let svcContent: string;
   try {
     svcContent = await readFile(templatePath, 'utf8');
   } catch {
-    // Fallback inline
     svcContent = `[Unit]
 Description=OpenClaw Gateway
 After=network-online.target
@@ -271,7 +264,7 @@ WantedBy=multi-user.target
 
 // ─── Aliases ──────────────────────────────────────────────────
 
-async function setupAliases() {
+async function setupAliases(): Promise<void> {
   const bashrc = join(homedir(), '.bashrc');
   const marker = '# openclawpro aliases';
 
@@ -301,7 +294,7 @@ alias gmail-logs='journalctl -u gmail-watch-* -f'
 
 // ─── Main Setup Wizard ────────────────────────────────────────
 
-export async function setup(options) {
+export async function setup(options: SetupOptions): Promise<void> {
   console.log('\n' + chalk.bold.cyan('🦞 OpenClaw VPS Setup Wizard') + '\n');
 
   if (!isRoot()) {
@@ -321,7 +314,7 @@ export async function setup(options) {
 
   // ── System check ────────────────────────────────────────────
   stepHeader(0, 'System Check');
-  const checks = {
+  const checks: Record<string, boolean> = {
     'Node.js': await commandExists('node'),
     'openclaw': await commandExists('openclaw'),
     'gh': await commandExists('gh'),
@@ -368,7 +361,7 @@ export async function setup(options) {
     await installGcloud();
     console.log(chalk.green('\n✓ Tools installed'));
   } else {
-    await skip('all tools already installed');
+    skip('all tools already installed');
   }
 
   // ── Step 2: Security Hardening ────────────────────────────
@@ -382,7 +375,7 @@ export async function setup(options) {
   if (doSecurity) {
     await runSecurityHardening();
   } else {
-    await skip('security hardening');
+    skip('security hardening');
     console.log(chalk.dim('  Run later: openclawpro add security'));
   }
 
@@ -394,7 +387,7 @@ export async function setup(options) {
     console.log(chalk.dim(`  openclaw.json found (version ${ocConfig.meta?.lastTouchedVersion || '?'})`));
     const reOnboard = await confirm({ message: 'Run openclaw onboard again?', default: false });
     if (!reOnboard) {
-      await skip('already configured');
+      skip('already configured');
     } else {
       await runInteractive('openclaw', ['onboard']);
     }
@@ -403,7 +396,7 @@ export async function setup(options) {
     try {
       await runInteractive('openclaw', ['onboard']);
     } catch (err) {
-      console.log(chalk.yellow(`  Warning: ${err.message}`));
+      console.log(chalk.yellow(`  Warning: ${(err as Error).message}`));
       console.log(chalk.dim('  Continue with manual configuration if needed.'));
     }
   }
@@ -414,8 +407,6 @@ export async function setup(options) {
   const cfStatus = await getServiceStatus('cloudflared');
   if (cfStatus === 'active' && !options.force) {
     console.log(chalk.dim('  cloudflared already running'));
-    // Store tunnel info in CLI config
-    const { detectTunnelInfo } = await import('../utils/cloudflare.js');
     const info = await detectTunnelInfo();
     if (info) {
       const cfg = await getCloudflareConfig();
@@ -423,7 +414,7 @@ export async function setup(options) {
         await saveCloudflareConfig({ accountId: info.accountId, tunnelId: info.tunnelId });
       }
     }
-    await skip('already running');
+    skip('already running');
   } else {
     const setupCf = await confirm({
       message: 'Set up Cloudflare Tunnel?',
@@ -431,9 +422,9 @@ export async function setup(options) {
     });
     if (setupCf) {
       const { addCloudflare } = await import('./add-cloudflare.js');
-      await addCloudflare(options);
+      await addCloudflare(options as Record<string, unknown>);
     } else {
-      await skip('Cloudflare tunnel');
+      skip('Cloudflare tunnel');
       console.log(chalk.dim('  Run later: openclawpro add cloudflare'));
     }
   }
@@ -444,17 +435,17 @@ export async function setup(options) {
   const gwStatus = await getServiceStatus(GATEWAY_SERVICE);
   if (gwStatus === 'active' && !options.force) {
     console.log(chalk.dim('  openclaw-gateway already running'));
-    await skip('already running');
+    skip('already running');
   } else if (await commandExists('openclaw')) {
     const spinner = ora('Creating openclaw-gateway service...').start();
     try {
       await setupGatewayService();
       spinner.succeed('openclaw-gateway service created and started');
     } catch (err) {
-      spinner.fail(chalk.red(`Gateway service failed: ${err.message}`));
+      spinner.fail(chalk.red(`Gateway service failed: ${(err as Error).message}`));
     }
   } else {
-    await skip('openclaw not installed');
+    skip('openclaw not installed');
   }
 
   // ── Step 6: Hooks Proxy ───────────────────────────────────
@@ -463,9 +454,8 @@ export async function setup(options) {
   const proxyStatus = await getServiceStatus(HOOKS_PROXY_SERVICE);
   if (proxyStatus === 'active' && !options.force) {
     console.log(chalk.dim('  hooks-proxy already running'));
-    await skip('already running');
+    skip('already running');
   } else {
-    // Get hook token
     const freshConfig = await readOpenClawConfig();
     const hookToken = freshConfig?.hooks?.token || generateToken(20);
 
@@ -483,7 +473,7 @@ export async function setup(options) {
       await setupHooksProxy(hookToken, gatewayPort);
       spinner.succeed(`hooks-proxy running on port ${HOOKS_PROXY_PORT}`);
     } catch (err) {
-      spinner.fail(chalk.red(`Hooks proxy failed: ${err.message}`));
+      spinner.fail(chalk.red(`Hooks proxy failed: ${(err as Error).message}`));
     }
   }
 
@@ -495,20 +485,19 @@ export async function setup(options) {
     await setupAliases();
     console.log(chalk.green('✓ Aliases added'));
   } else {
-    await skip('aliases');
+    skip('aliases');
   }
 
   // ── Summary ───────────────────────────────────────────────
   console.log('\n' + chalk.bold.green('✅ Setup complete!') + '\n');
 
-  const statuses = await Promise.all([
+  const [gwStat, proxyStat, cfStat] = await Promise.all([
     getServiceStatus('openclaw-gateway'),
     getServiceStatus('openclaw-hooks-proxy'),
     getServiceStatus('cloudflared'),
   ]);
 
-  const [gwStat, proxyStat, cfStat] = statuses;
-  const statusIcon = (s) => s === 'active' ? chalk.green('●') : chalk.red('✗');
+  const statusIcon = (s: string) => s === 'active' ? chalk.green('●') : chalk.red('✗');
 
   console.log(`  ${statusIcon(gwStat)} openclaw-gateway`);
   console.log(`  ${statusIcon(proxyStat)} openclaw-hooks-proxy`);
