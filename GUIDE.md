@@ -1,313 +1,320 @@
 # ClawPro Setup Guide
 
-Complete step-by-step guide based on the official OpenClaw Hetzner documentation + our additions.
-
-## What This Guide Adds
-
-The official Hetzner guide covers basic OpenClaw setup. This guide adds:
-
-1. **Persistent GitHub + Claude credentials** - login once, works after restart
-2. **XDG_CONFIG_HOME symlink fix** - makes Claude Code work inside the container
-3. **AIBlueprint CLI Pro activation** - explained with both environments
-4. **Useful aliases** - quick Docker access
+Detailed walkthrough for running OpenClaw natively on a VPS (no Docker).
 
 ---
 
 ## Prerequisites
 
-- VPS with Ubuntu/Debian (Hetzner ~$5/month)
+- Fresh Ubuntu 22.04+ or Debian 12+ VPS (Hetzner CX22 ~$5/month works well)
 - SSH root access
-- AIBlueprint premium key (for Claude Code Pro)
+- Domain name (optional, for Cloudflare Tunnel + Gmail webhooks)
 
 ---
 
-## Step 1: Install Docker
+## 1. Quick Install
+
+One command does everything:
 
 ```bash
-ssh root@YOUR_VPS_IP
+curl -fsSL https://raw.githubusercontent.com/Melvynx/clawpro-vps-setup/main/setup.sh | bash
+```
 
+Then reload your shell:
+
+```bash
+source ~/.bashrc
+```
+
+---
+
+## 2. Manual Install (step by step)
+
+If you prefer to understand each step or need to debug.
+
+### 2.1 System packages
+
+```bash
 apt-get update
-apt-get install -y git curl ca-certificates
-curl -fsSL https://get.docker.com | sh
+apt-get install -y git curl ca-certificates jq ufw fail2ban unattended-upgrades apt-transport-https gnupg lsb-release
+```
 
-# Verify
-docker --version
-docker compose version
+### 2.2 Node.js 22
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+apt-get install -y nodejs
+node -v  # should be v22.x
+```
+
+### 2.3 OpenClaw
+
+```bash
+npm install -g openclaw
+openclaw --version
+```
+
+### 2.4 GitHub CLI
+
+```bash
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+  | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+  | tee /etc/apt/sources.list.d/github-cli.list
+apt-get update && apt-get install -y gh
+```
+
+### 2.5 Claude Code
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+export PATH="$HOME/.local/bin:$PATH"
+claude --version
+```
+
+### 2.6 Bun
+
+```bash
+curl -fsSL https://bun.sh/install | bash
+echo 'export BUN_INSTALL="$HOME/.bun"' >> ~/.bashrc
+echo 'export PATH="$BUN_INSTALL/bin:$PATH"' >> ~/.bashrc
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
+```
+
+### 2.7 Cloudflared
+
+```bash
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+  | tee /usr/share/keyrings/cloudflare-main.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared $(lsb_release -cs) main" \
+  | tee /etc/apt/sources.list.d/cloudflared.list
+apt-get update && apt-get install -y cloudflared
+```
+
+### 2.8 Google Cloud CLI
+
+```bash
+echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+  | tee /etc/apt/sources.list.d/google-cloud-sdk.list
+curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+  | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+apt-get update && apt-get install -y google-cloud-cli
 ```
 
 ---
 
-## Step 2: Clone OpenClaw
+## 3. Security Hardening
+
+### UFW firewall
 
 ```bash
-cd /root
-git clone https://github.com/openclaw/openclaw.git
-cd openclaw
+ufw default deny incoming
+ufw default allow outgoing
+ufw allow 22/tcp
+ufw --force enable
+ufw status
 ```
 
----
+### Fail2ban
 
-## Step 3: Create Persistent Directories
-
-Standard OpenClaw directories:
 ```bash
-mkdir -p /root/.openclaw
-mkdir -p /root/.openclaw/workspace
+systemctl enable fail2ban
+systemctl start fail2ban
 ```
 
-**Our addition** - directories for credentials:
+### SSH hardening
+
 ```bash
-mkdir -p /root/.claude
-mkdir -p /root/.config/gh
+cat > /etc/ssh/sshd_config.d/hardening.conf << 'EOF'
+PasswordAuthentication no
+PermitRootLogin prohibit-password
+MaxAuthTries 3
+X11Forwarding no
+AllowAgentForwarding no
+EOF
+
+systemctl reload sshd
 ```
 
-Set ownership for Docker container (uid 1000):
-```bash
-chown -R 1000:1000 /root/.openclaw
-chown -R 1000:1000 /root/.claude
-chown -R 1000:1000 /root/.config/gh
-```
+> **Important:** Make sure your SSH key is set up before disabling password auth.
 
----
-
-## Step 4: Configure .env
-
-Create `/root/openclaw/.env`:
+### Unattended security upgrades
 
 ```bash
-cat > /root/openclaw/.env << 'EOF'
-OPENCLAW_IMAGE=openclaw:latest
-OPENCLAW_GATEWAY_TOKEN=CHANGE_ME
-OPENCLAW_GATEWAY_BIND=lan
-OPENCLAW_GATEWAY_PORT=18789
-
-OPENCLAW_CONFIG_DIR=/root/.openclaw
-OPENCLAW_WORKSPACE_DIR=/root/.openclaw/workspace
-
-GOG_KEYRING_PASSWORD=CHANGE_ME
-XDG_CONFIG_HOME=/home/node/.openclaw
+cat > /etc/apt/apt.conf.d/20auto-upgrades << 'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Download-Upgradeable-Packages "1";
+APT::Periodic::AutocleanInterval "7";
 EOF
 ```
 
-Generate secrets:
+---
+
+## 4. OpenClaw Configuration
+
+### Workspace directories
+
 ```bash
-# Generate and replace CHANGE_ME values
-echo "Gateway Token: $(openssl rand -hex 32)"
-echo "Keyring Password: $(openssl rand -hex 32)"
+mkdir -p /root/.openclaw/workspace /root/.openclaw/gogcli
 ```
+
+### Run onboarding
+
+```bash
+openclaw onboard
+```
+
+This sets your gateway token, Telegram bot, channels, etc.
+
+### Systemd service
+
+The setup script creates `/root/.config/systemd/user/openclaw-gateway.service`. To manage it:
+
+```bash
+export XDG_RUNTIME_DIR="/run/user/0"
+
+# Enable auto-start
+systemctl --user enable openclaw-gateway
+
+# Start now
+systemctl --user start openclaw-gateway
+
+# Check status
+systemctl --user status openclaw-gateway
+
+# View logs
+journalctl --user -u openclaw-gateway -f
+```
+
+### claude-run wrapper
+
+`/usr/local/bin/claude-run` runs Claude Code in sandbox mode:
+
+```bash
+claude-run "Review this PR and summarize changes"
+```
+
+Equivalent to `IS_SANDBOX=1 claude --dangerously-skip-permissions`.
 
 ---
 
-## Step 5: Configure docker-compose.yml
+## 5. Cloudflare Tunnel Setup
 
-The key difference from the official guide is the **additional volume mounts** for credentials:
+Cloudflare Tunnel exposes your webhook endpoint to the internet without opening firewall ports. Required for Gmail Pub/Sub notifications.
 
-```yaml
-services:
-  openclaw-gateway:
-    image: ${OPENCLAW_IMAGE}
-    build: .
-    restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      - HOME=/home/node
-      - NODE_ENV=production
-      - TERM=xterm-256color
-      - OPENCLAW_GATEWAY_BIND=${OPENCLAW_GATEWAY_BIND}
-      - OPENCLAW_GATEWAY_PORT=${OPENCLAW_GATEWAY_PORT}
-      - OPENCLAW_GATEWAY_TOKEN=${OPENCLAW_GATEWAY_TOKEN}
-      - GOG_KEYRING_PASSWORD=${GOG_KEYRING_PASSWORD}
-      - XDG_CONFIG_HOME=${XDG_CONFIG_HOME}
-      - PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    volumes:
-      # Standard OpenClaw volumes
-      - ${OPENCLAW_CONFIG_DIR}:/home/node/.openclaw
-      - ${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace
+### Prerequisites
 
-      # OUR ADDITION: Credential volumes (persist across restarts)
-      - /root/.claude:/home/node/.claude
-      - /root/.config/gh:/home/node/.config/gh
-    ports:
-      - "127.0.0.1:${OPENCLAW_GATEWAY_PORT}:18789"
-```
+- Cloudflare account with your domain
+- API token with "Edit DNS" and "Cloudflare Tunnel" permissions
 
----
-
-## Step 6: Build and Start
+### Create the tunnel
 
 ```bash
-cd /root/openclaw
-docker compose build
-docker compose up -d
+# Login to Cloudflare
+cloudflared tunnel login
+
+# Create tunnel
+cloudflared tunnel create openclaw
+
+# Note the tunnel ID from output
+TUNNEL_ID=$(cloudflared tunnel list --output json | jq -r '.[] | select(.name=="openclaw") | .id')
+echo "Tunnel ID: $TUNNEL_ID"
 ```
 
----
-
-## Step 7: Install Tools on VPS Host
-
-### GitHub CLI
-```bash
-curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-apt update && apt install -y gh
-```
-
-### Node.js (for Claude Code)
-```bash
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-apt install -y nodejs
-```
-
-### Claude Code
-```bash
-npm install -g @anthropic-ai/claude-code
-```
-
----
-
-## Step 8: Authentication on VPS Host
-
-### Login to GitHub CLI
-```bash
-gh auth login
-# Follow prompts, choose HTTPS + browser/token
-```
-
-### Login to Claude Code
-```bash
-claude login
-# Opens browser or provides auth link
-```
-
----
-
-## Step 9: AIBlueprint Pro Activation
-
-**What these commands do:**
-
-| Command | Description |
-|---------|-------------|
-| `npx aiblueprint-cli@latest claude-code pro activate <KEY>` | Activates your license with the AIBlueprint server |
-| `npx aiblueprint-cli claude-code pro setup` | Configures Claude Code to use Pro features |
-
-**Run on VPS host:**
-```bash
-npx aiblueprint-cli@latest claude-code pro activate YOUR_KEY_HERE
-npx aiblueprint-cli claude-code pro setup
-```
-
----
-
-## Step 10: Authentication Inside Docker
-
-The credentials are shared via volume mounts, but you need to also authenticate inside the container:
+### Configure the tunnel
 
 ```bash
-# Enter the container
-docker exec -it openclaw-openclaw-gateway-1 bash
+mkdir -p /etc/cloudflared
 
-# Inside container - login to GitHub
-gh auth login
+cat > /etc/cloudflared/config.yml << EOF
+tunnel: ${TUNNEL_ID}
+credentials-file: /root/.cloudflared/${TUNNEL_ID}.json
 
-# Inside container - login to Claude
-claude login
-
-# Inside container - activate Pro (IMPORTANT: also needed here)
-npx aiblueprint-cli@latest claude-code pro activate YOUR_KEY_HERE
-npx aiblueprint-cli claude-code pro setup
-
-# Exit container
-exit
-```
-
----
-
-## Step 11: Critical Fix - XDG_CONFIG_HOME Symlink
-
-**The Problem:**
-OpenClaw sets `XDG_CONFIG_HOME=/home/node/.openclaw`. Claude Code then looks for its config at `$XDG_CONFIG_HOME/.claude/` instead of `/home/node/.claude/`.
-
-Without this fix, Claude Code hangs waiting for authentication even after you've logged in.
-
-**The Fix:**
-```bash
-docker exec openclaw-openclaw-gateway-1 ln -sf /home/node/.claude /home/node/.openclaw/.claude
-```
-
-This creates a symlink so Claude Code finds its config regardless of XDG_CONFIG_HOME.
-
----
-
-## Step 12: Add Useful Aliases
-
-Add to `/root/.bashrc`:
-
-```bash
-cat >> /root/.bashrc << 'EOF'
-
-# OpenClaw aliases
-alias oc='docker exec -it openclaw-openclaw-gateway-1'
-alias ocbash='docker exec -it openclaw-openclaw-gateway-1 bash'
-alias oclogs='docker logs -f openclaw-openclaw-gateway-1'
-alias ocrestart='docker restart openclaw-openclaw-gateway-1'
-alias ocstop='docker stop openclaw-openclaw-gateway-1'
-alias ocstart='docker start openclaw-openclaw-gateway-1'
-
-# Quick Claude in container
-alias oclaude='docker exec -it openclaw-openclaw-gateway-1 claude'
+ingress:
+  - hostname: hooks.YOUR_DOMAIN.com
+    service: http://localhost:18800
+  - service: http_status:404
 EOF
-
-# Reload
-source /root/.bashrc
 ```
 
-Usage:
+### Create DNS record
+
 ```bash
-ocbash          # Enter container shell
-oc gh status    # Run command in container
-oclaude         # Run Claude Code in container
-oclogs          # Follow container logs
-ocrestart       # Restart container
+cloudflared tunnel route dns openclaw hooks.YOUR_DOMAIN.com
+```
+
+### Start as system service
+
+```bash
+cloudflared service install
+systemctl enable cloudflared
+systemctl start cloudflared
+systemctl status cloudflared
+```
+
+### Verify
+
+```bash
+curl https://hooks.YOUR_DOMAIN.com
+# Should get 404 (tunnel is working, no route matched)
 ```
 
 ---
 
-## Step 13: Verify Everything Works
+## 6. Gmail Setup
+
+See [GMAIL-SETUP.md](GMAIL-SETUP.md) for the complete Gmail → Pub/Sub → Cloudflare Tunnel → OpenClaw flow.
+
+---
+
+## 7. Pro Activation (AIBlueprint)
 
 ```bash
-# Check container is running
-docker compose ps
-
-# Check Claude Code inside container
-docker exec openclaw-openclaw-gateway-1 claude --version
-
-# Check GitHub CLI inside container
-docker exec openclaw-openclaw-gateway-1 gh auth status
-
-# Test Claude Code works (should not hang)
-docker exec -it openclaw-openclaw-gateway-1 claude -p "Say hello"
+npx aiblueprint-cli@latest openclaw pro activate YOUR_KEY
+npx aiblueprint-cli openclaw pro setup
 ```
 
 ---
 
-## Access via SSH Tunnel
+## 8. Monitoring & Maintenance
 
-From your laptop:
+### Useful commands
+
 ```bash
-ssh -L 18789:127.0.0.1:18789 root@YOUR_VPS_IP
+# Gateway status
+systemctl --user status openclaw-gateway
+
+# Live logs
+journalctl --user -u openclaw-gateway -f
+
+# Restart gateway
+systemctl --user restart openclaw-gateway
+
+# Check CloudFlared tunnel
+systemctl status cloudflared
+journalctl -u cloudflared -f
+
+# OpenClaw health check
+openclaw doctor
 ```
 
-Then open: http://localhost:18789
+### Update OpenClaw
 
----
+```bash
+npm install -g openclaw
+systemctl --user restart openclaw-gateway
+```
 
-## Summary of Our Additions
+### Key file locations
 
-| What | Why |
-|------|-----|
-| Volume `/root/.claude:/home/node/.claude` | Claude credentials persist across restarts |
-| Volume `/root/.config/gh:/home/node/.config/gh` | GitHub credentials persist across restarts |
-| Symlink `/home/node/.openclaw/.claude` | Fixes XDG_CONFIG_HOME issue for Claude |
-| AIBlueprint activation in both environments | Pro features work everywhere |
-| Bash aliases | Quick container access |
+| Path | Description |
+|------|-------------|
+| `/root/.openclaw/openclaw.json` | Main config |
+| `/root/.openclaw/workspace/` | Agent workspace |
+| `/root/.openclaw/gogcli/` | Gmail credentials |
+| `/root/.config/systemd/user/openclaw-gateway.service` | Systemd service |
+| `/etc/cloudflared/config.yml` | Tunnel config |
+| `/usr/local/bin/claude-run` | Claude sandbox wrapper |

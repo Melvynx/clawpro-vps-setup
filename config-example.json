@@ -16,6 +16,14 @@
         "thinking": "low",
         "deliver": true,
         "channel": "telegram"
+      },
+      {
+        "match": { "path": "codeline" },
+        "action": "agent",
+        "wakeMode": "now",
+        "name": "Codeline Webhook",
+        "deliver": true,
+        "channel": "telegram"
       }
     ],
     "gmail": {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # ClawPro VPS Setup Script
-# Sets up OpenClaw + Docker + useful aliases
+# Installs OpenClaw natively as root on a fresh Ubuntu/Debian VPS
 
 set -e
 
@@ -8,11 +8,13 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
+CYAN='\033[0;36m'
 NC='\033[0m'
 
 echo -e "${BLUE}"
 echo "========================================"
 echo "         ClawPro VPS Setup"
+echo "    Native mode (no Docker)"
 echo "========================================"
 echo -e "${NC}"
 
@@ -21,306 +23,371 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-GATEWAY_TOKEN=$(openssl rand -hex 32)
-KEYRING_PASSWORD=$(openssl rand -hex 32)
+TOTAL_STEPS=10
 
-echo -e "${GREEN}Generated Gateway Token (save this!):${NC}"
-echo "  $GATEWAY_TOKEN"
-echo ""
+step() {
+  echo ""
+  echo -e "${YELLOW}[$1/$TOTAL_STEPS] $2${NC}"
+}
 
-echo -e "${YELLOW}[1/7] Installing Docker...${NC}"
-if command -v docker &> /dev/null; then
-    echo "Docker already installed"
-else
-    apt-get update -qq
-    apt-get install -y -qq git curl ca-certificates
-    curl -fsSL https://get.docker.com | sh
-fi
+ok() {
+  echo -e "${GREEN}  ✓ $1${NC}"
+}
 
-echo -e "${YELLOW}[2/7] Installing GitHub CLI...${NC}"
-if command -v gh &> /dev/null; then
-    echo "GitHub CLI already installed"
-else
-    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-    apt update -qq && apt install -y -qq gh
-fi
+# ─────────────────────────────────────────────
+# STEP 1: System packages
+# ─────────────────────────────────────────────
+step 1 "Installing system packages..."
 
-echo -e "${YELLOW}[3/7] Installing Node.js 22+...${NC}"
+apt-get update -qq
+apt-get install -y -qq \
+  git curl ca-certificates jq \
+  ufw fail2ban unattended-upgrades \
+  apt-transport-https gnupg lsb-release
+
+ok "System packages installed"
+
+# ─────────────────────────────────────────────
+# STEP 2: Node.js 22
+# ─────────────────────────────────────────────
+step 2 "Installing Node.js 22..."
+
 REQUIRED_NODE_VERSION=22
-CURRENT_NODE_VERSION=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
-if [ "$CURRENT_NODE_VERSION" -ge "$REQUIRED_NODE_VERSION" ] 2>/dev/null; then
-    echo "Node.js $(node -v) already installed"
+CURRENT_NODE_VERSION=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1 || echo "0")
+if [ "${CURRENT_NODE_VERSION}" -ge "${REQUIRED_NODE_VERSION}" ] 2>/dev/null; then
+  ok "Node.js $(node -v) already installed"
 else
-    echo "Installing Node.js 22..."
-    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - > /dev/null 2>&1
-    apt install -y -qq nodejs
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash - > /dev/null 2>&1
+  apt-get install -y -qq nodejs
+  ok "Node.js $(node -v) installed"
 fi
 
+# ─────────────────────────────────────────────
+# STEP 3: OpenClaw
+# ─────────────────────────────────────────────
+step 3 "Installing OpenClaw..."
 
-echo -e "${YELLOW}[4/7] Installing Claude Code...${NC}"
-if command -v claude &> /dev/null; then
-    echo "Claude Code already installed"
+if command -v openclaw &>/dev/null; then
+  ok "OpenClaw already installed ($(openclaw --version 2>/dev/null || echo 'unknown version'))"
 else
-    curl -fsSL https://claude.ai/install.sh | bash
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-    export PATH="$HOME/.local/bin:$PATH"
+  npm install -g openclaw
+  ok "OpenClaw installed"
 fi
 
-echo -e "${YELLOW}[5/7] Setting up OpenClaw...${NC}"
-if [ -d "/root/openclaw" ]; then
-    echo "OpenClaw directory exists, pulling latest..."
-    cd /root/openclaw && git pull --quiet || true
+# ─────────────────────────────────────────────
+# STEP 4: GitHub CLI
+# ─────────────────────────────────────────────
+step 4 "Installing GitHub CLI..."
+
+if command -v gh &>/dev/null; then
+  ok "GitHub CLI already installed"
 else
-    git clone --quiet https://github.com/openclaw/openclaw.git /root/openclaw
+  curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg 2>/dev/null
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+    | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+  apt-get update -qq && apt-get install -y -qq gh
+  ok "GitHub CLI installed"
 fi
 
+# ─────────────────────────────────────────────
+# STEP 5: Claude Code + Bun
+# ─────────────────────────────────────────────
+step 5 "Installing Claude Code and Bun..."
 
-mkdir -p /root/.openclaw /root/.openclaw/workspace /root/.openclaw/bin /root/.claude /root/.config/gh
+if command -v claude &>/dev/null; then
+  ok "Claude Code already installed"
+else
+  curl -fsSL https://claude.ai/install.sh | bash
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+  export PATH="$HOME/.local/bin:$PATH"
+  ok "Claude Code installed"
+fi
 
-cat > /root/.openclaw/bin/openclaw << 'SCRIPT'
+if command -v bun &>/dev/null; then
+  ok "Bun already installed"
+else
+  curl -fsSL https://bun.sh/install | bash
+  echo 'export BUN_INSTALL="$HOME/.bun"' >> ~/.bashrc
+  echo 'export PATH="$BUN_INSTALL/bin:$PATH"' >> ~/.bashrc
+  export BUN_INSTALL="$HOME/.bun"
+  export PATH="$BUN_INSTALL/bin:$PATH"
+  ok "Bun installed"
+fi
+
+# ─────────────────────────────────────────────
+# STEP 6: Cloudflared
+# ─────────────────────────────────────────────
+step 6 "Installing Cloudflared..."
+
+if command -v cloudflared &>/dev/null; then
+  ok "Cloudflared already installed"
+else
+  curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+    | tee /usr/share/keyrings/cloudflare-main.gpg > /dev/null
+  echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared $(lsb_release -cs) main" \
+    | tee /etc/apt/sources.list.d/cloudflared.list > /dev/null
+  apt-get update -qq && apt-get install -y -qq cloudflared
+  ok "Cloudflared installed"
+fi
+
+# ─────────────────────────────────────────────
+# STEP 7: Google Cloud CLI
+# ─────────────────────────────────────────────
+step 7 "Installing Google Cloud CLI..."
+
+if command -v gcloud &>/dev/null; then
+  ok "Google Cloud CLI already installed"
+else
+  echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+    | tee /etc/apt/sources.list.d/google-cloud-sdk.list > /dev/null
+  curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+    | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg
+  apt-get update -qq && apt-get install -y -qq google-cloud-cli
+  ok "Google Cloud CLI installed"
+fi
+
+# ─────────────────────────────────────────────
+# STEP 8: Security hardening
+# ─────────────────────────────────────────────
+step 8 "Applying security hardening..."
+
+# UFW
+if ! ufw status | grep -q "Status: active"; then
+  ufw --force reset > /dev/null
+  ufw default deny incoming > /dev/null
+  ufw default allow outgoing > /dev/null
+  ufw allow 22/tcp > /dev/null
+  ufw --force enable > /dev/null
+  ok "UFW enabled (port 22 open)"
+else
+  ufw allow 22/tcp > /dev/null 2>&1 || true
+  ok "UFW already active"
+fi
+
+# Fail2ban
+systemctl enable fail2ban > /dev/null 2>&1
+systemctl start fail2ban > /dev/null 2>&1 || true
+ok "Fail2ban enabled"
+
+# SSH hardening
+cat > /etc/ssh/sshd_config.d/hardening.conf << 'EOF'
+PasswordAuthentication no
+PermitRootLogin prohibit-password
+MaxAuthTries 3
+X11Forwarding no
+AllowAgentForwarding no
+EOF
+systemctl reload sshd > /dev/null 2>&1 || true
+ok "SSH hardened"
+
+# Unattended upgrades
+cat > /etc/apt/apt.conf.d/20auto-upgrades << 'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::Download-Upgradeable-Packages "1";
+APT::Periodic::AutocleanInterval "7";
+EOF
+ok "Unattended security upgrades enabled"
+
+# ─────────────────────────────────────────────
+# STEP 9: Configure OpenClaw
+# ─────────────────────────────────────────────
+step 9 "Configuring OpenClaw..."
+
+# Workspace dirs
+mkdir -p /root/.openclaw/workspace /root/.openclaw/gogcli
+ok "Workspace dirs created"
+
+# Generate gateway token if config doesn't have one
+OPENCLAW_CONFIG="/root/.openclaw/openclaw.json"
+if [ ! -f "$OPENCLAW_CONFIG" ] || [ "$(cat "$OPENCLAW_CONFIG" 2>/dev/null)" = "" ] || [ "$(cat "$OPENCLAW_CONFIG" 2>/dev/null)" = "{}" ]; then
+  GATEWAY_TOKEN=$(openssl rand -hex 32)
+  echo '{}' > "$OPENCLAW_CONFIG"
+  ok "Generated gateway token: ${GATEWAY_TOKEN}"
+  echo ""
+  echo -e "${GREEN}  Save this token - you'll need it for the OpenClaw app:${NC}"
+  echo -e "  ${CYAN}${GATEWAY_TOKEN}${NC}"
+  echo ""
+else
+  ok "OpenClaw config already exists"
+  GATEWAY_TOKEN=""
+fi
+
+# claude-run wrapper
+cat > /usr/local/bin/claude-run << 'EOF'
 #!/bin/bash
-cd /app && node dist/index.js "$@"
-SCRIPT
-chmod +x /root/.openclaw/bin/openclaw
+# Wrapper that runs Claude Code with sandbox mode and no-permissions flag
+IS_SANDBOX=1 exec claude --dangerously-skip-permissions "$@"
+EOF
+chmod +x /usr/local/bin/claude-run
+ok "claude-run wrapper created at /usr/local/bin/claude-run"
 
-# Create config files if they don't exist
-touch /root/.openclaw/openclaw.json
-echo '{}' > /root/.openclaw/openclaw.json
-touch /root/.claude.json
-touch /root/.claude/settings.json
-echo '{}' > /root/.claude/settings.json
+# Systemd user service for OpenClaw gateway
+loginctl enable-linger root 2>/dev/null || true
+mkdir -p /root/.config/systemd/user
 
-# Set permissions for node user (uid 1000)
-chown -R 1000:1000 /root/.openclaw /root/.claude /root/.config/gh /root/.claude.json
-chmod 644 /root/.claude.json /root/.openclaw/openclaw.json
+cat > /root/.config/systemd/user/openclaw-gateway.service << 'EOF'
+[Unit]
+Description=OpenClaw Gateway
+After=network.target
 
-cat > /root/openclaw/.env << EOF
-OPENCLAW_IMAGE=openclaw:local
-OPENCLAW_GATEWAY_TOKEN=${GATEWAY_TOKEN}
-OPENCLAW_GATEWAY_BIND=lan
-OPENCLAW_GATEWAY_PORT=18789
-OPENCLAW_BRIDGE_PORT=18790
-OPENCLAW_CONFIG_DIR=/root/.openclaw
-OPENCLAW_WORKSPACE_DIR=/root/.openclaw/workspace
-GOG_KEYRING_PASSWORD=${KEYRING_PASSWORD}
-XDG_CONFIG_HOME=/home/node/.openclaw
+[Service]
+Type=simple
+ExecStart=/usr/bin/openclaw gateway
+Restart=on-failure
+RestartSec=5
+Environment=NODE_ENV=production
+Environment=IS_SANDBOX=1
+Environment=BROWSER=echo
 
-# Optional - fill these manually if needed
-GOG_ACCOUNT=
-OPENAI_API_KEY=
-ELEVENLABS_API_KEY=
-GH_TOKEN=
-CLAUDE_AI_SESSION_KEY=
-CLAUDE_WEB_SESSION_KEY=
-CLAUDE_WEB_COOKIE=
+[Install]
+WantedBy=default.target
 EOF
 
-cat > /root/openclaw/docker-compose.yml << 'EOF'
-services:
-  openclaw-gateway:
-    image: ${OPENCLAW_IMAGE}
-    build:
-      context: .
-      dockerfile: Dockerfile.clawpro
-    restart: unless-stopped
-    init: true
-    command: ["node", "dist/index.js", "gateway", "--bind", "${OPENCLAW_GATEWAY_BIND:-lan}", "--port", "${OPENCLAW_GATEWAY_PORT}"]
-    env_file:
-      - .env
-    environment:
-      - HOME=/home/node
-      - NODE_ENV=production
-      - TERM=xterm-256color
-      - IS_SANDBOX=1
-      - BROWSER=echo
-      - OPENCLAW_GATEWAY_BIND=${OPENCLAW_GATEWAY_BIND}
-      - OPENCLAW_GATEWAY_PORT=${OPENCLAW_GATEWAY_PORT}
-      - OPENCLAW_GATEWAY_TOKEN=${OPENCLAW_GATEWAY_TOKEN}
-      - GOG_KEYRING_PASSWORD=${GOG_KEYRING_PASSWORD}
-      - XDG_CONFIG_HOME=${XDG_CONFIG_HOME}
-      - GH_CONFIG_DIR=/home/node/.config/gh
-      - PATH=/home/node/.openclaw/bin:/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    volumes:
-      - ${OPENCLAW_CONFIG_DIR}:/home/node/.openclaw
-      - ${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace
-      - /root/.claude:/home/node/.claude
-      - /root/.claude.json:/home/node/.claude.json
-      - /root/.config/gh:/home/node/.config/gh
-      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
-    ports:
-      - "127.0.0.1:${OPENCLAW_GATEWAY_PORT}:18789"
-      - "127.0.0.1:${OPENCLAW_BRIDGE_PORT:-18790}:18790"
-      - "8788:8788"
+# Enable and try to start the service (may fail without full config)
+export XDG_RUNTIME_DIR="/run/user/0"
+systemctl --user daemon-reload 2>/dev/null || true
+systemctl --user enable openclaw-gateway 2>/dev/null || true
+ok "OpenClaw systemd service configured"
 
-  openclaw-cli:
-    image: ${OPENCLAW_IMAGE}
-    build:
-      context: .
-      dockerfile: Dockerfile.clawpro
-    stdin_open: true
-    tty: true
-    command: ["node", "dist/index.js"]
-    env_file:
-      - .env
-    environment:
-      - HOME=/home/node
-      - NODE_ENV=production
-      - TERM=xterm-256color
-      - IS_SANDBOX=1
-      - BROWSER=echo
-      - GOG_KEYRING_PASSWORD=${GOG_KEYRING_PASSWORD}
-      - XDG_CONFIG_HOME=${XDG_CONFIG_HOME}
-      - GH_CONFIG_DIR=/home/node/.config/gh
-      - PATH=/home/node/.openclaw/bin:/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-    volumes:
-      - ${OPENCLAW_CONFIG_DIR}:/home/node/.openclaw
-      - ${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace
-      - /root/.claude:/home/node/.claude
-      - /root/.claude.json:/home/node/.claude.json
-      - /root/.config/gh:/home/node/.config/gh
-      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
-EOF
-
-echo -e "${YELLOW}[6/7] Building Docker image (takes a few minutes)...${NC}"
-cd /root/openclaw
-
-cat > Dockerfile.clawpro << 'DOCKERFILE'
-FROM node:22-bookworm
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    socat \
-    curl \
-    git \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install Bun globally
-RUN curl -fsSL https://bun.sh/install | bash \
-    && cp /root/.bun/bin/bun /usr/local/bin/bun \
-    && chmod +x /usr/local/bin/bun
-
-# Install GitHub CLI
-RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
-    && apt update && apt install -y gh && rm -rf /var/lib/apt/lists/*
-
-# Install Claude Code (native only, no npm)
-RUN curl -fsSL https://claude.ai/install.sh | bash
-ENV PATH="/root/.local/bin:${PATH}"
-
-# Create claude-run wrapper (provides TTY via script for non-interactive use)
-RUN cat > /usr/local/bin/claude-run << 'WRAPPER'
-#!/bin/bash
-args=""
-for arg in "$@"; do
-    args="$args $(printf '%q' "$arg")"
-done
-exec script -q -c "claude$args" /dev/null
-WRAPPER
-RUN chmod +x /usr/local/bin/claude-run
-
-# Install ccusage globally
-RUN npm install -g ccusage
-
-WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-COPY ui/package.json ./ui/package.json
-COPY scripts ./scripts
-
-RUN corepack enable
-RUN pnpm install --frozen-lockfile
-
-COPY . .
-RUN OPENCLAW_A2UI_SKIP_MISSING=1 pnpm build
-RUN pnpm ui:install
-RUN pnpm ui:build
-
-# Create node user home with proper directories and copy claude
-RUN mkdir -p /home/node/.local/bin /home/node/.local/share /home/node/.config /home/node/.claude /home/node/.openclaw && chown -R node:node /home/node
-RUN cp -r /root/.local/share/claude /home/node/.local/share/ && chown -R node:node /home/node/.local/share/claude
-RUN bash -c 'CLAUDE_BIN=$(ls /home/node/.local/share/claude/versions/ | head -1) && ln -sf /home/node/.local/share/claude/versions/$CLAUDE_BIN /home/node/.local/bin/claude' && chown -h node:node /home/node/.local/bin/claude
-
-# Add claude to PATH for node user
-ENV PATH="/home/node/.local/bin:${PATH}"
-RUN echo 'export PATH="/home/node/.local/bin:$PATH"' >> /home/node/.bashrc && chown node:node /home/node/.bashrc
-
-ENV NODE_ENV=production
-
-# Create entrypoint script that fixes permissions for mounted volumes then drops to node user
-RUN printf '#!/bin/bash\n\
-# Fix permissions for all mounted volumes (may be owned by root on host)\n\
-for dir in /home/node/.openclaw /home/node/.claude /home/node/.config/gh; do\n\
-  if [ -d "$dir" ]; then\n\
-    chown -R node:node "$dir" 2>/dev/null || true\n\
-  fi\n\
-done\n\
-if [ -f "/home/node/.claude.json" ]; then\n\
-  chown node:node /home/node/.claude.json 2>/dev/null || true\n\
-fi\n\
-exec gosu node "$@"\n' > /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
-
-# Install gosu for proper user switching
-RUN apt-get update && apt-get install -y gosu && rm -rf /var/lib/apt/lists/*
-
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["node","dist/index.js"]
-DOCKERFILE
-
-docker compose down 2>/dev/null || true
-docker rmi openclaw:local 2>/dev/null || true
-docker build -t openclaw:local -f Dockerfile.clawpro .
-
-docker compose up -d openclaw-gateway
-
-echo -e "${YELLOW}[7/7] Creating aliases...${NC}"
+# ─────────────────────────────────────────────
+# STEP 10: Aliases
+# ─────────────────────────────────────────────
+step 10 "Setting up aliases..."
 
 if ! grep -q "# ClawPro aliases" /root/.bashrc 2>/dev/null; then
 cat >> /root/.bashrc << 'ALIASES'
 
 # ClawPro aliases
-alias oc-docker='docker exec -it -u node openclaw-openclaw-gateway-1 bash'
-alias oc='docker exec -it -u node openclaw-openclaw-gateway-1'
-alias oc-logs='docker logs -f openclaw-openclaw-gateway-1'
-alias oc-restart='docker restart openclaw-openclaw-gateway-1'
-alias oc-stop='docker stop openclaw-openclaw-gateway-1'
-alias oc-start='docker start openclaw-openclaw-gateway-1'
-alias oc-claude='docker exec -it -u node openclaw-openclaw-gateway-1 claude'
-alias oc-cli='docker exec -it -u node openclaw-openclaw-cli-1'
-alias claude='IS_SANDBOX=1 /root/.local/bin/claude'
+alias oc='openclaw'
+alias oc-logs='journalctl --user -u openclaw-gateway -f'
+alias oc-restart='systemctl --user restart openclaw-gateway'
+alias oc-stop='systemctl --user stop openclaw-gateway'
+alias oc-start='systemctl --user start openclaw-gateway'
+alias oc-status='systemctl --user status openclaw-gateway'
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 ALIASES
+ok "Aliases added to ~/.bashrc"
+else
+  ok "Aliases already in ~/.bashrc"
 fi
 
+# ─────────────────────────────────────────────
+# Cloudflare Tunnel (optional)
+# ─────────────────────────────────────────────
+echo ""
+echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo -e "${CYAN}  Cloudflare Tunnel Setup (optional)${NC}"
+echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo ""
+echo "A Cloudflare Tunnel exposes OpenClaw webhooks (port 18800)"
+echo "to the internet without opening firewall ports."
+echo "Required for Gmail Pub/Sub notifications."
+echo ""
+read -rp "Enter your Cloudflare API token (or press Enter to skip): " CF_API_TOKEN
+
+if [ -n "$CF_API_TOKEN" ]; then
+  read -rp "Enter your domain (e.g. example.com): " CF_DOMAIN
+  read -rp "Enter tunnel name [openclaw]: " CF_TUNNEL_NAME
+  CF_TUNNEL_NAME="${CF_TUNNEL_NAME:-openclaw}"
+
+  echo ""
+  echo "Setting up Cloudflare Tunnel..."
+
+  cloudflared tunnel login 2>/dev/null || true
+
+  # Create tunnel
+  cloudflared tunnel create "$CF_TUNNEL_NAME" 2>/dev/null || ok "Tunnel '$CF_TUNNEL_NAME' already exists"
+
+  TUNNEL_ID=$(cloudflared tunnel list --output json 2>/dev/null | jq -r ".[] | select(.name==\"$CF_TUNNEL_NAME\") | .id" 2>/dev/null || echo "")
+
+  if [ -n "$TUNNEL_ID" ]; then
+    # Create config
+    mkdir -p /etc/cloudflared
+    cat > /etc/cloudflared/config.yml << EOF
+tunnel: ${TUNNEL_ID}
+credentials-file: /root/.cloudflared/${TUNNEL_ID}.json
+
+ingress:
+  - hostname: hooks.${CF_DOMAIN}
+    service: http://localhost:18800
+  - service: http_status:404
+EOF
+
+    # DNS route
+    cloudflared tunnel route dns "$CF_TUNNEL_NAME" "hooks.${CF_DOMAIN}" 2>/dev/null || true
+
+    # Systemd service
+    cloudflared service install 2>/dev/null || true
+    systemctl enable cloudflared 2>/dev/null || true
+    systemctl start cloudflared 2>/dev/null || true
+
+    ok "Cloudflare Tunnel configured"
+    echo -e "${GREEN}  Webhook endpoint: https://hooks.${CF_DOMAIN}${NC}"
+  else
+    echo -e "${RED}  Could not get tunnel ID. Configure manually.${NC}"
+  fi
+else
+  ok "Cloudflare Tunnel skipped"
+fi
+
+# ─────────────────────────────────────────────
+# OpenClaw onboard
+# ─────────────────────────────────────────────
+echo ""
+echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo -e "${CYAN}  OpenClaw Onboarding${NC}"
+echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo ""
+echo "Run openclaw onboard to configure your token, channels, etc."
+read -rp "Run 'openclaw onboard' now? [Y/n]: " RUN_ONBOARD
+RUN_ONBOARD="${RUN_ONBOARD:-Y}"
+
+if [[ "$RUN_ONBOARD" =~ ^[Yy] ]]; then
+  openclaw onboard || true
+fi
+
+# ─────────────────────────────────────────────
+# Start gateway
+# ─────────────────────────────────────────────
+echo ""
+export XDG_RUNTIME_DIR="/run/user/0"
+systemctl --user start openclaw-gateway 2>/dev/null || true
+
+# ─────────────────────────────────────────────
+# Done
+# ─────────────────────────────────────────────
 echo ""
 echo -e "${GREEN}========================================"
 echo "           Setup Complete!"
 echo "========================================${NC}"
 echo ""
-echo -e "${BLUE}Gateway Token:${NC} $GATEWAY_TOKEN"
-echo ""
-echo -e "${YELLOW}Aliases (run: source ~/.bashrc):${NC}"
-echo "  oc-docker   - Enter gateway container"
-echo "  oc-cli      - Enter CLI container"
-echo "  oc          - Run command in gateway"
-echo "  oc-logs     - View container logs"
-echo "  oc-restart  - Restart container"
-echo "  oc-claude   - Run Claude in container"
-echo "  claude      - Run Claude on host (sandbox)"
-echo ""
+
+if [ -n "$GATEWAY_TOKEN" ]; then
+  echo -e "${BLUE}Gateway Token:${NC} ${GATEWAY_TOKEN}"
+  echo ""
+fi
+
 echo -e "${YELLOW}Next steps:${NC}"
-echo "  1. source ~/.bashrc"
-echo "  2. Run onboard + fix permissions + start gateway:"
-echo "     cd ~/openclaw && docker compose run --rm -it openclaw-cli onboard --no-install-daemon && chown -R 1000:1000 /root/.openclaw /root/.claude /root/.config/gh /root/.claude.json && docker compose up -d openclaw-gateway"
-echo "  3. gh auth login"
-echo "  4. claude login"
-echo "  5. Fix permissions after login (IMPORTANT):"
-echo "     chown -R 1000:1000 /root/.claude /root/.claude.json /root/.config/gh && docker restart openclaw-openclaw-gateway-1"
+echo "  1. Reload your shell:   source ~/.bashrc"
+echo "  2. Authenticate GitHub: gh auth login"
+echo "  3. Authenticate Claude: claude login"
+echo "  4. Start the gateway:   oc-start"
+echo "  5. Check logs:          oc-logs"
 echo ""
-echo -e "${YELLOW}Optional .env vars to fill:${NC}"
-echo "  /root/openclaw/.env"
-echo "  - GOG_ACCOUNT, OPENAI_API_KEY, ELEVENLABS_API_KEY"
-echo "  - GH_TOKEN, CLAUDE_AI_SESSION_KEY, etc."
+echo -e "${YELLOW}Gmail notifications:${NC}"
+echo "  See GMAIL-SETUP.md for Gmail → Cloudflare Tunnel → OpenClaw setup"
 echo ""
-echo -e "${YELLOW}Access from laptop:${NC}"
+echo -e "${YELLOW}Access from your laptop:${NC}"
 echo "  ssh -L 18789:127.0.0.1:18789 root@YOUR_VPS_IP"
-echo "  Open: http://localhost:18789"
+echo "  Then open: http://localhost:18789"
+echo ""
+echo -e "${YELLOW}Useful aliases (after source ~/.bashrc):${NC}"
+echo "  oc          → openclaw"
+echo "  oc-logs     → follow gateway logs"
+echo "  oc-restart  → restart gateway"
+echo "  oc-start    → start gateway"
+echo "  oc-stop     → stop gateway"
+echo "  oc-status   → gateway status"
+echo ""

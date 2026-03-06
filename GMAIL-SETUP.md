@@ -1,14 +1,6 @@
-# Gmail Pub/Sub Setup Guide
+# Gmail Setup Guide
 
-Complete guide to set up Gmail real-time notifications with OpenClaw on a VPS.
-
-## Overview
-
-This setup allows OpenClaw to:
-- Receive real-time email notifications via Google Pub/Sub
-- Analyze incoming emails with AI (using thinking mode)
-- Send Telegram notifications for important emails only
-- Ignore newsletters, promos, and spam automatically
+Set up real-time Gmail notifications through OpenClaw.
 
 ## Architecture
 
@@ -17,9 +9,9 @@ Gmail Inbox
     ↓
 Google Pub/Sub (push notification)
     ↓
-Tailscale Funnel (HTTPS endpoint)
+Cloudflare Tunnel (hooks.YOUR_DOMAIN.com)
     ↓
-gog watch serve (inside Docker, port 8788)
+gog watch serve (port 8788)
     ↓
 OpenClaw webhook (/hooks/gmail)
     ↓
@@ -28,174 +20,113 @@ AI Agent (analyzes email)
 Telegram (if important)
 ```
 
----
-
 ## Prerequisites
 
-- OpenClaw running in Docker (see GUIDE.md)
-- Google Cloud account (same project as your OAuth app)
-- Gmail account to monitor
+- OpenClaw running natively (see GUIDE.md)
+- Cloudflare Tunnel configured with `hooks.YOUR_DOMAIN.com` → `localhost:18800`
+- Google Cloud account
 - Telegram bot configured in OpenClaw
 
 ---
 
-## Step 1: Install Dependencies on VPS Host
+## Step 1: Enable Gmail API
 
-### Tailscale (for HTTPS endpoint)
-```bash
-curl -fsSL https://tailscale.com/install.sh | sh
-tailscale up
-# Click the auth link to connect your Tailscale account
+Go to Google Cloud Console and enable the Gmail API for your project:
+
 ```
-
-### Google Cloud CLI
-```bash
-snap install google-cloud-cli --classic
+https://console.developers.google.com/apis/api/gmail.googleapis.com/overview?project=YOUR_PROJECT_ID
 ```
 
 ---
 
-## Step 2: Authenticate Google Cloud
+## Step 2: Create OAuth Credentials
+
+1. Go to [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials)
+2. Click **Create Credentials → OAuth 2.0 Client ID**
+3. Application type: **Desktop App**
+4. Download the JSON file
+5. Copy to your VPS:
 
 ```bash
-gcloud auth login --no-browser
-```
-
-Follow the prompts - you'll get a command to run on a machine with a browser. After auth, paste the redirect URL.
-
-Set your project (must be the same project that owns your OAuth credentials):
-```bash
-gcloud config set project YOUR_PROJECT_ID
-```
-
----
-
-## Step 3: Update docker-compose.yml
-
-Add port 8788 for the Gmail webhook:
-
-```yaml
-services:
-  openclaw-gateway:
-    # ... existing config ...
-    ports:
-      - "${OPENCLAW_GATEWAY_PORT:-18789}:18789"
-      - "${OPENCLAW_BRIDGE_PORT:-18790}:18790"
-      - "8788:8788"  # Gmail webhook port
-    environment:
-      # ... existing env vars ...
-      GOG_KEYRING_PASSWORD: ${GOG_KEYRING_PASSWORD}
-      GOG_ACCOUNT: ${GOG_ACCOUNT:-}
-```
-
-Add to `.env`:
-```bash
-GOG_KEYRING_PASSWORD=your_secure_password
-GOG_ACCOUNT=your.email@gmail.com
-```
-
----
-
-## Step 4: Configure OAuth Credentials for gog
-
-### Get OAuth credentials
-1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Select your project
-3. Create OAuth 2.0 Client ID (Desktop App type)
-4. Download JSON file
-
-### Copy credentials to OpenClaw
-```bash
-# Copy your OAuth JSON to the host
 scp /path/to/client_secret.json root@YOUR_VPS:/root/.openclaw/gogcli/credentials.json
-
-# Fix permissions
-chown -R 1000:1000 /root/.openclaw/gogcli
 chmod 644 /root/.openclaw/gogcli/credentials.json
 ```
 
 ---
 
-## Step 5: Authenticate gog Inside Container
+## Step 3: Authenticate gog
 
 ```bash
-# Enter container
-docker exec -it openclaw-openclaw-gateway-1 bash
-
 # Import OAuth credentials
-gog auth credentials set /home/node/.openclaw/gogcli/credentials.json
+gog auth credentials set /root/.openclaw/gogcli/credentials.json
 
-# Authenticate Gmail account
+# Authenticate your Gmail account
 gog auth add your.email@gmail.com --manual --force-consent
 ```
 
 You'll get a URL to open in your browser. After auth, paste the redirect URL (starts with `http://localhost:1/?...`).
 
-### Verify authentication
+Verify:
 ```bash
 gog gmail search "in:inbox" --account your.email@gmail.com --limit 3
 ```
 
 ---
 
-## Step 6: Enable Tailscale Funnel
+## Step 4: Add Cloudflare Tunnel Route for Gmail
 
-On VPS host (not in container):
-```bash
-# Enable funnel on port 8788
-tailscale funnel --bg 8788
+Add the Gmail endpoint to your tunnel config (`/etc/cloudflared/config.yml`):
 
-# Check status
-tailscale funnel status
+```yaml
+tunnel: YOUR_TUNNEL_ID
+credentials-file: /root/.cloudflared/YOUR_TUNNEL_ID.json
+
+ingress:
+  - hostname: hooks.YOUR_DOMAIN.com
+    service: http://localhost:18800
+  - hostname: gmail.YOUR_DOMAIN.com
+    service: http://localhost:8788
+  - service: http_status:404
 ```
 
-You'll get a URL like: `https://your-hostname.tail1234.ts.net/`
-
----
-
-## Step 7: Enable Gmail API
-
-Go to [Google Cloud Console](https://console.developers.google.com/apis/api/gmail.googleapis.com/overview?project=YOUR_PROJECT_ID) and enable the Gmail API.
-
----
-
-## Step 8: Run Gmail Setup
-
-Inside the container:
+Restart the tunnel:
 ```bash
-docker exec -it openclaw-openclaw-gateway-1 bash
+systemctl restart cloudflared
+```
 
-# Authenticate gcloud (if not already)
+Or you can use a single hostname and path routing — OpenClaw's `gog watch serve` handles the `/gmail-pubsub` path.
+
+---
+
+## Step 5: Authenticate Google Cloud CLI
+
+```bash
 gcloud auth login --no-browser
-
-# Set project
 gcloud config set project YOUR_PROJECT_ID
+```
 
-# Run setup
+---
+
+## Step 6: Run Gmail Webhook Setup
+
+```bash
 openclaw webhooks gmail setup \
   --account your.email@gmail.com \
   --project YOUR_PROJECT_ID \
   --tailscale off \
-  --push-endpoint "https://your-hostname.tail1234.ts.net/gmail-pubsub?token=YOUR_PUSH_TOKEN"
+  --push-endpoint "https://gmail.YOUR_DOMAIN.com/gmail-pubsub?token=YOUR_PUSH_TOKEN"
 ```
 
----
-
-## Step 9: Update Pub/Sub Subscription
-
-If you need to update the push endpoint later:
+Generate a push token:
 ```bash
-# On VPS host (where gcloud is authenticated)
-gcloud pubsub subscriptions update gog-gmail-watch-push \
-  --project YOUR_PROJECT_ID \
-  --push-endpoint "https://your-hostname.tail1234.ts.net/gmail-pubsub?token=YOUR_PUSH_TOKEN"
+openssl rand -hex 32
 ```
 
 ---
 
-## Step 10: Configure Email Filter Prompt
+## Step 7: Configure openclaw.json
 
-Edit `/root/.openclaw/openclaw.json` to add hook mappings:
+Edit `/root/.openclaw/openclaw.json`:
 
 ```json
 {
@@ -242,114 +173,82 @@ Edit `/root/.openclaw/openclaw.json` to add hook mappings:
 }
 ```
 
-After editing, fix permissions and restart:
+Restart OpenClaw:
 ```bash
-chmod 644 /root/.openclaw/openclaw.json
-docker compose restart openclaw-gateway
+systemctl --user restart openclaw-gateway
 ```
 
 ---
 
-## Step 11: Verify Setup
+## Step 8: Verify
 
-### Check Gmail watch status
 ```bash
-docker exec openclaw-openclaw-gateway-1 gog gmail watch status --account your.email@gmail.com
+# Check Gmail watch is active
+gog gmail watch status --account your.email@gmail.com
+
+# Check gog is listening on port 8788
+ss -tlnp | grep 8788
+
+# Check gateway logs
+journalctl --user -u openclaw-gateway -f | grep -i gmail
 ```
 
-Expected output:
-```
-account         your.email@gmail.com
-topic           projects/YOUR_PROJECT_ID/topics/gog-gmail-watch
-labels          INBOX
-history_id      1234567
-expiration      2026-02-09T01:57:40Z
-```
-
-### Check gog is listening
-```bash
-docker exec openclaw-openclaw-gateway-1 ps aux | grep gog
-```
-
-Should show: `gog gmail watch serve --account ... --bind 0.0.0.0 --port 8788 ...`
-
-### Check gateway logs
-```bash
-docker logs openclaw-openclaw-gateway-1 2>&1 | grep -i gmail
-```
-
-Should show: `gmail watcher started for your.email@gmail.com`
+Expected log: `gmail watcher started for your.email@gmail.com`
 
 ---
 
-## Step 12: Test
+## Step 9: Test
 
-### Send a test email
 ```bash
-docker exec openclaw-openclaw-gateway-1 gog gmail send \
+# Send a test email
+gog gmail send \
   --to your.email@gmail.com \
   --subject "URGENT: Test notification" \
   --body "This is an important test message that should trigger a notification."
 ```
 
-### Check if notification arrives on Telegram
-- If important email → You should receive a notification
-- If promo/newsletter → Silence (no notification)
+If important → Telegram notification arrives.
+If promo/newsletter → Silence.
 
 ---
 
 ## Troubleshooting
 
-### "address already in use" error
-The gateway already runs gog internally. Remove any separate gmail-webhook container.
-
 ### Push notifications not arriving
-1. Check Tailscale funnel is running: `tailscale funnel status`
-2. Check port 8788 is exposed: `docker compose ps`
+
+1. Check Cloudflare Tunnel is running: `systemctl status cloudflared`
+2. Check port 8788 is listening: `ss -tlnp | grep 8788`
 3. Verify subscription endpoint: `gcloud pubsub subscriptions describe gog-gmail-watch-push`
+4. Check bind is `0.0.0.0` not `127.0.0.1` in openclaw.json `serve` section
+
+### Update push endpoint
+
+```bash
+gcloud pubsub subscriptions update gog-gmail-watch-push \
+  --project YOUR_PROJECT_ID \
+  --push-endpoint "https://gmail.YOUR_DOMAIN.com/gmail-pubsub?token=YOUR_PUSH_TOKEN"
+```
 
 ### "OAuth credentials not configured"
-Run inside container:
+
 ```bash
-gog auth credentials set /home/node/.openclaw/gogcli/credentials.json
+gog auth credentials set /root/.openclaw/gogcli/credentials.json
+gog auth add your.email@gmail.com --manual --force-consent
 ```
 
-### Permission denied errors
-```bash
-chown -R 1000:1000 /root/.openclaw
-chmod 644 /root/.openclaw/openclaw.json
+### Gmail API not enabled
+
+Enable at:
 ```
-
-### gcloud not authenticated
-```bash
-# On VPS host
-gcloud auth login --no-browser
-
-# Inside container
-docker exec -it openclaw-openclaw-gateway-1 gcloud auth login --no-browser
+https://console.developers.google.com/apis/api/gmail.googleapis.com/overview?project=YOUR_PROJECT_ID
 ```
 
 ---
 
-## Key Configuration Files
+## Key Files
 
-| File | Location | Purpose |
-|------|----------|---------|
-| OAuth credentials | `/root/.openclaw/gogcli/credentials.json` | Google OAuth client ID/secret |
-| OpenClaw config | `/root/.openclaw/openclaw.json` | Hooks, mappings, Gmail settings |
-| Docker env | `/root/openclaw/.env` | GOG_KEYRING_PASSWORD, GOG_ACCOUNT |
-| Docker compose | `/root/openclaw/docker-compose.yml` | Port 8788 exposure |
-
----
-
-## Summary
-
-| Component | Purpose |
-|-----------|---------|
-| Tailscale Funnel | Provides free HTTPS endpoint for Pub/Sub |
-| gog | Gmail CLI for auth and webhook handling |
-| Google Pub/Sub | Real-time push notifications from Gmail |
-| OpenClaw hooks | Process emails through AI agent |
-| Telegram | Receive notifications for important emails |
-
-The AI analyzes each email using thinking mode and only notifies you for important ones. Promos, newsletters, and spam are silently ignored.
+| File | Purpose |
+|------|---------|
+| `/root/.openclaw/gogcli/credentials.json` | Google OAuth client ID/secret |
+| `/root/.openclaw/openclaw.json` | Hooks, mappings, Gmail settings |
+| `/etc/cloudflared/config.yml` | Cloudflare Tunnel routing |

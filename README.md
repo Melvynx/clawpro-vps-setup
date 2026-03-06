@@ -1,77 +1,69 @@
 # ClawPro VPS Setup
 
-One-command setup for OpenClaw on a fresh VPS.
+One-command setup for OpenClaw on a fresh VPS. Runs natively (no Docker).
 
 ## Quick Start
 
 ```bash
-curl -fsSL https://gist.githubusercontent.com/Melvynx/a28a6000838d4051f994c58ad5777e45/raw/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Melvynx/clawpro-vps-setup/main/setup.sh | bash
 ```
 
-## What it does
+## What it installs
 
-| Step | Description |
-|------|-------------|
-| 1 | Install Docker |
-| 2 | Install GitHub CLI |
-| 3 | Install Node.js 20 |
-| 4 | Install Claude Code |
-| 5 | Clone OpenClaw + create config |
-| 6 | Build and start Docker container |
-| 7 | Create symlinks + aliases |
-
-## Aliases
-
-After setup, run `source ~/.bashrc` to load:
-
-| Alias | Description |
-|-------|-------------|
-| `oc-docker` | Enter the container shell |
-| `oc <cmd>` | Run command in container |
-| `oc-logs` | View container logs |
-| `oc-restart` | Restart container |
-| `oc-stop` | Stop container |
-| `oc-start` | Start container |
-| `oc-claude` | Run Claude in container |
+| Component | Details |
+|-----------|---------|
+| OpenClaw | `npm install -g openclaw` |
+| Node.js 22 | Via NodeSource |
+| Bun | Bun runtime |
+| GitHub CLI | `gh` |
+| Claude Code | Via official installer |
+| Cloudflared | Cloudflare Tunnel daemon |
+| Google Cloud CLI | For Gmail setup |
+| UFW + Fail2ban | Firewall + SSH protection |
+| Systemd service | OpenClaw gateway auto-starts |
 
 ## After Setup
 
-1. **Authenticate on host:**
-   ```bash
-   gh auth login
-   claude login
-   ```
-
-2. **Authenticate in container:**
-   ```bash
-   oc-docker
-   gh auth login
-   claude login
-   exit
-   ```
-
-3. **Access from laptop:**
-   ```bash
-   ssh -L 18789:127.0.0.1:18789 root@YOUR_VPS_IP
-   ```
-   Then open: http://localhost:18789
-
-## Pro Setup (optional)
-
-After base setup, install premium configs:
-
 ```bash
-npx aiblueprint-cli@latest openclaw pro activate YOUR_KEY
-npx aiblueprint-cli@latest openclaw pro setup
+# 1. Reload shell
+source ~/.bashrc
+
+# 2. Authenticate
+gh auth login
+claude login
+
+# 3. Setup Gmail notifications (optional)
+# See GMAIL-SETUP.md
+
+# 4. Access from your laptop
+ssh -L 18789:127.0.0.1:18789 root@YOUR_VPS_IP
+# Open: http://localhost:18789
 ```
+
+## Aliases
+
+| Alias | Description |
+|-------|-------------|
+| `oc` | `openclaw` |
+| `oc-logs` | Follow gateway logs |
+| `oc-restart` | Restart gateway |
+| `oc-start` | Start gateway |
+| `oc-stop` | Stop gateway |
+| `oc-status` | Gateway status |
 
 ## Files Created
 
 | Path | Description |
 |------|-------------|
-| `/root/openclaw/` | OpenClaw repo |
-| `/root/openclaw/.env` | Environment config |
-| `/root/openclaw/docker-compose.yml` | Docker config |
-| `/root/.openclaw/` | Mounted config dir |
-| `/root/.claude/` | Claude credentials (shared) |
-| `/root/.config/gh/` | GitHub credentials (shared) |
+| `/root/.openclaw/` | OpenClaw config dir |
+| `/root/.openclaw/workspace/` | Agent workspace |
+| `/root/.openclaw/openclaw.json` | Main config |
+| `/root/.config/systemd/user/openclaw-gateway.service` | Systemd service |
+| `/usr/local/bin/claude-run` | Claude sandbox wrapper |
+
+## Documentation
+
+- [GUIDE.md](GUIDE.md) — Detailed step-by-step guide
+- [GMAIL-SETUP.md](GMAIL-SETUP.md) — Gmail notifications via Cloudflare Tunnel
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Common issues and fixes
+- [config-example.json](config-example.json) — Example OpenClaw config
